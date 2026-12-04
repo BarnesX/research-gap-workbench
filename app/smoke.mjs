@@ -185,8 +185,9 @@ async function main() {
   assert.equal(config.status, 200);
   assert.equal(config.data.mode, 'mock');
   assert.equal(config.data.limits.maxPapers, 10);
-  assert.equal(config.data.model, 'deepseek-v4-pro', '默认主模型应为 deepseek-v4-pro');
-  assert.equal(config.data.fastModel, 'deepseek-flash', '默认轻量模型应为 deepseek-flash');
+  assert.ok(config.data.provider?.id, '配置接口应返回 provider');
+  assert.ok(config.data.model && config.data.fastModel, '配置接口应返回主模型与轻量模型');
+  assert.ok(Array.isArray(config.data.providers) && config.data.providers.length >= 4, 'provider 预设应至少包含四种');
   assert.ok(config.data.maxTokens.pro >= 16000, 'Pro gaps/topics maxTokens 默认应 ≥16000');
   assert.ok(config.data.maxTokens.followup >= 12000, 'followup maxTokens 默认应 ≥12000');
   assert.ok(config.data.maxTokens.extract >= 4000, 'extract maxTokens 默认应 ≥4000');
@@ -196,7 +197,7 @@ async function main() {
   assert.equal(nextMaxTokens(4000, 65536), 8000, 'finish_reason=length 应 ×2 扩容');
   assert.equal(nextMaxTokens(40000, 65536), 65536, 'token 扩容不得超过上限');
   assert.equal(nextMaxTokens(4000, 8000), 8000, '扩容上限为 8000 时应封顶');
-  pass('配置接口（默认 pro/flash + token 预算/扩容函数 + 文本窗口）');
+  pass('配置接口（provider/模型 + token 预算/扩容函数 + 文本窗口）');
 
   const longPages = [
     { page: 1, text: `PAGE1-START ${'A'.repeat(30000)}` },
