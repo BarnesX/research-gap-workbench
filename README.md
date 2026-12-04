@@ -4,6 +4,9 @@
 
 面向研究生、导师和早期研究者。**工具只辅助选题，不代写论文；所有缺口结论都应回到原文证据核对。**
 
+- GitHub：https://github.com/BarnesX/research-gap-workbench
+- 在线静态原型（仅 UI 演示，不连接真实后端/模型）：https://barnesx.github.io/research-gap-workbench/
+
 ## 功能
 
 - 文献输入：PDF、DOI/arXiv、粘贴题目+摘要，可混合使用；合计 2–10 篇。
@@ -152,9 +155,3 @@ npm test
 ## 许可证
 
 MIT，见 [LICENSE](./LICENSE)。
-
-## 在线演示（静态原型）
-
-GitHub Pages 静态交互原型（仅界面演示，不连接真实后端/模型）：
-
-https://barnesx.github.io/research-gap-workbench/
