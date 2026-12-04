@@ -29,7 +29,7 @@ import {
   parseLocator, getDoiMetadata, getArxivMetadata, searchSupplement, clearSearchCache,
 } from './lib/search.js';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 const PRODUCT_ID = 'MVP-R1';
 const SERVICE_ID = 'research-gap-workbench';
 const MIN_PAPERS = 2;

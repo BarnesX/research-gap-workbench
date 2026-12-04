@@ -2601,15 +2601,33 @@ actions.retryReport = async () => {
   if (state.reportError) toast(state.reportError, 'danger');
 };
 
+const FALLBACK_PROVIDER_PRESETS = [
+  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-pro', fastModel: 'deepseek-flash' },
+  { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', fastModel: 'gpt-4o-mini' },
+  { id: 'anthropic', label: 'Anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5', fastModel: 'claude-haiku-4-5' },
+  { id: 'custom', label: 'Custom (OpenAI-compatible)', baseUrl: '', model: '', fastModel: '' },
+];
+
+function providerPresets(config = {}) {
+  const byId = new Map(FALLBACK_PROVIDER_PRESETS.map((p) => [p.id, p]));
+  for (const p of Array.isArray(config.providers) ? config.providers : []) {
+    if (p?.id) byId.set(p.id, { ...byId.get(p.id), ...p });
+  }
+  if (config.provider?.id && !byId.has(config.provider.id)) {
+    byId.set(config.provider.id, {
+      id: config.provider.id,
+      label: config.provider.label || config.provider.id,
+      baseUrl: config.baseUrl || '',
+      model: config.model || '',
+      fastModel: config.fastModel || '',
+    });
+  }
+  return [...byId.values()];
+}
+
 function providerOptionsHtml(config, selectedId) {
-  const fallback = config.provider?.id ? [{
-    id: config.provider.id,
-    label: config.provider.label || config.provider.id,
-    baseUrl: config.baseUrl || '',
-    model: config.model || '',
-    fastModel: config.fastModel || '',
-  }] : [];
-  const providers = Array.isArray(config.providers) && config.providers.length ? config.providers : fallback;
+  const providers = providerPresets(config);
+  if (!providers.length) return '<option value="" disabled selected>provider 未加载，请重启服务</option>';
   return providers.map((p) => `<option value="${esc(p.id)}" ${p.id === selectedId ? 'selected' : ''}>${esc(p.label || p.id)}</option>`).join('');
 }
 
@@ -2667,8 +2685,7 @@ function renderKeyConfigForm(prefix, config) {
 
 function applyProviderPreset(prefix, providerId) {
   const config = state.config || {};
-  const providers = Array.isArray(config.providers) ? config.providers : [];
-  const preset = providers.find((p) => p.id === providerId);
+  const preset = providerPresets(config).find((p) => p.id === providerId);
   if (!preset) return;
   const baseUrl = document.getElementById(`${prefix}BaseUrl`);
   const model = document.getElementById(`${prefix}Model`);
