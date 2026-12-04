@@ -5,8 +5,7 @@
 面向研究生、导师和早期研究者。**工具只辅助选题，不代写论文；所有缺口结论都应回到原文证据核对。**
 
 - GitHub：https://github.com/BarnesX/research-gap-workbench
-- GitHub Pages 静态界面（可直接展示）：https://barnesx.github.io/research-gap-workbench/
-- 真实应用入口（临时隧道，需服务电脑在线）：https://barnesx.github.io/research-gap-workbench/live.html
+- GitHub Pages 入口（当前重定向到临时真实应用；电脑/隧道在线时可用；静态原型见 `/prototype.html`）：https://barnesx.github.io/research-gap-workbench/
 
 ## 功能
 
@@ -81,6 +80,27 @@ MOCK=1 ./start.sh
    ```
 5. 部署完成后使用 Northflank 分配的公网域名访问；每位访问者在页面设置中填写自己的模型 API Key。
 6. 免费实例的磁盘是临时的；休眠/重启会清空会话数据，请及时导出报告。
+
+## 临时公网链接（本机 + Cloudflare 隧道，无需账号/信用卡）
+
+适合给助教/同学临时试用，电脑需保持开机。Windows 可直接双击 **`start-public.cmd`**：脚本会自动选择端口、启动服务、下载/启动 cloudflared、打印公网 URL 并复制到剪贴板。也可以按下面的命令手动启动：
+
+```powershell
+# 1) 启动公共模式；PUBLIC_OWNER_KEY=1 表示所有访客使用 .env.local 里的站方 Key
+$env:PUBLIC_MODE='1'; $env:PUBLIC_OWNER_KEY='1'; $env:COOKIE_SECURE='1'
+$env:HOST='127.0.0.1'; $env:PORT='3100'; $env:DATA_DIR="$env:TEMP\rgw-public"
+node app/server.js
+```
+
+```powershell
+# 2) 另开终端，下载 cloudflared 后启动临时隧道
+# https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe
+cloudflared tunnel --url http://127.0.0.1:3100
+```
+
+终端会输出一个 `https://....trycloudflare.com` 地址，把它发给助教即可。访客无需填写 Key，任务按浏览器会话隔离；电脑关机/重启或隧道进程结束，链接就会失效。
+
+> 站方 Key 模式会让匿名访客消耗你的模型额度；当前已有限流（所有 API 120 次/分、模型类 20 次/分、单会话 3 个任务），仍建议只把链接发给可信的人，用完即关。
 
 ## Render 一键部署（需要绑卡）
 
