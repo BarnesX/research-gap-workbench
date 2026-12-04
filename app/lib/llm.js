@@ -2,6 +2,8 @@
 // bounded retries and redacted errors. DeepSeek remains the default provider.
 import { AppError } from './store.js';
 import { currentLlmConfig, isPublicMode } from './context.js';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 
 const DEFAULT_MODEL = 'deepseek-v4-pro';
 const DEFAULT_FAST_MODEL = 'deepseek-flash';
@@ -78,6 +80,73 @@ function presetFor(id) {
 
 function trimBaseUrl(value) {
   return String(value || '').trim().replace(/\/+$/, '');
+}
+
+function privateEndpointOverride() {
+  return /^(1|true|yes)$/i.test(String(process.env.PUBLIC_ALLOW_PRIVATE_LLM || '').trim());
+}
+
+function isPrivateAddress(address) {
+  const value = String(address || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIPv4(value)) {
+    const [a, b] = value.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 0)
+      || (a === 192 && b === 168)
+      || (a === 198 && (b === 18 || b === 19))
+      || (a === 198 && b === 51)
+      || (a === 203 && b === 0)
+      || a >= 224;
+  }
+  if (net.isIPv6(value)) {
+    if (value === '::' || value === '::1') return true;
+    if (/^f[cd]/.test(value)) return true;
+    if (/^fe[89ab]/.test(value)) return true;
+    if (/^ff/.test(value)) return true;
+    if (value.startsWith('2001:db8:')) return true;
+    if (value.startsWith('::ffff:')) return isPrivateAddress(value.slice(7));
+  }
+  return false;
+}
+
+// Public mode refuses to send a visitor's key to loopback/private/link-local
+// endpoints (SSRF / metadata protection). Self-hosted tests can opt out with
+// PUBLIC_ALLOW_PRIVATE_LLM=1; this is never enabled by render.yaml.
+export async function assertEndpointAllowed(baseUrl) {
+  if (!isPublicMode() || privateEndpointOverride()) return;
+  let url;
+  try {
+    url = new URL(String(baseUrl || '').trim());
+  } catch {
+    throw new AppError(400, 'BASE_URL_REQUIRED', 'Base URL 格式无效。');
+  }
+  if (url.protocol !== 'https:') {
+    throw new AppError(400, 'BASE_URL_NOT_PUBLIC', '公共模式仅允许 https 模型端点；请使用服务商的 https 地址。');
+  }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new AppError(400, 'BASE_URL_NOT_PUBLIC', '公共模式不允许使用本机或内网模型端点。');
+  }
+  let addresses = [];
+  if (net.isIP(host)) {
+    addresses = [host];
+  } else {
+    try {
+      const results = await Promise.race([
+        dns.lookup(host, { all: true, verbatim: true }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('DNS_TIMEOUT')), 5000)),
+      ]);
+      addresses = results.map((item) => item.address);
+    } catch {
+      throw new AppError(400, 'BASE_URL_UNRESOLVED', '无法解析模型服务域名，请检查 Base URL。');
+    }
+  }
+  if (!addresses.length || addresses.some(isPrivateAddress)) {
+    throw new AppError(400, 'BASE_URL_NOT_PUBLIC', '公共模式不允许使用本机、内网或链路本地模型端点。');
+  }
 }
 
 function resolveBaseUrl(id, override = '') {
@@ -468,6 +537,7 @@ export async function callJson({
   if (!baseUrl) {
     throw new AppError(500, 'LLM_CONFIG_ERROR', `未配置 ${label} Base URL，请设置环境变量 LLM_BASE_URL。`, { envFile: '.env.local' });
   }
+  await assertEndpointAllowed(baseUrl);
   const model = String(requestedModel || getModel()).trim().slice(0, 120) || getModel();
   const budgets = getTokenBudgets();
   const initialMaxTokens = Math.max(1, Math.floor(Number(maxTokens) || budgets.pro));
@@ -713,6 +783,7 @@ export async function verifyKey(input) {
   if (!provider.baseUrl) {
     throw new AppError(400, 'BASE_URL_REQUIRED', `未配置 ${label} Base URL，请设置环境变量 LLM_BASE_URL。`);
   }
+  await assertEndpointAllowed(provider.baseUrl);
   const url = provider.protocol === 'anthropic'
     ? `${provider.baseUrl}/v1/models`
     : `${provider.baseUrl}/models`;

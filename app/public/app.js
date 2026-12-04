@@ -78,16 +78,20 @@ function clearSessionLlm() {
   } catch { /* ignore */ }
 }
 
-function llmHeaders() {
-  const config = getSessionLlm();
-  if (!config?.apiKey) return {};
-  const headers = { 'X-LLM-Key': config.apiKey };
+function llmHeadersFor(config, apiKey) {
+  if (!config || !apiKey) return {};
+  const headers = { 'X-LLM-Key': apiKey };
   if (config.provider) headers['X-LLM-Provider'] = config.provider;
   if (config.baseUrl) headers['X-LLM-Base-Url'] = config.baseUrl;
   if (config.model) headers['X-LLM-Model'] = config.model;
   if (config.fastModel) headers['X-LLM-Fast-Model'] = config.fastModel;
   if (typeof config.jsonMode === 'boolean') headers['X-LLM-Json-Mode'] = config.jsonMode ? 'true' : 'false';
   return headers;
+}
+
+function llmHeaders() {
+  const config = getSessionLlm();
+  return config ? llmHeadersFor(config, config.apiKey) : {};
 }
 
 function esc(value) {
@@ -203,8 +207,8 @@ class ApiError extends Error {
   }
 }
 
-async function api(path, { method = 'GET', body } = {}) {
-  const opts = { method, headers: { Accept: 'application/json', ...llmHeaders() } };
+async function api(path, { method = 'GET', body, headers = {} } = {}) {
+  const opts = { method, headers: { Accept: 'application/json', ...llmHeaders(), ...headers } };
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -343,7 +347,13 @@ async function saveApiKey(inputId, statusId) {
   const form = readKeyConfigForm(keyFormPrefix(inputId));
   if (status) status.textContent = '正在校验 Key 并测试模型服务连通性…';
   try {
-    const data = await api('/config/key', { method: 'POST', body: form ? { ...form, apiKey } : { apiKey } });
+    // Public mode sends the key only in X-LLM-* headers; the JSON body carries
+    // provider/model fields but never the key. Local mode keeps the body form.
+    const publicMode = state.config?.publicMode === true;
+    const body = form ? { ...form } : {};
+    if (!publicMode) body.apiKey = apiKey;
+    const headers = publicMode ? llmHeadersFor({ ...(form || {}), apiKey }, apiKey) : {};
+    const data = await api('/config/key', { method: 'POST', body, headers });
     if (data.publicMode) {
       setSessionLlm({
         provider: form?.provider || data.provider?.id || '',
@@ -2596,15 +2606,30 @@ actions.copyReport = async () => {
   toast(ok ? '报告已复制到剪贴板。' : '复制失败，请使用「下载 Markdown」或手动选择文本。', ok ? 'success' : 'danger');
 };
 
-actions.downloadReport = () => {
+actions.downloadReport = async () => {
   if (!state.task?.id) return;
-  const a = document.createElement('a');
-  a.href = `/api/tasks/${state.task.id}/report.md`;
-  a.download = 'research-report.md';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  toast('Markdown 已开始下载（由本地服务生成）。', 'success');
+  try {
+    const res = await fetch(`/api/tasks/${state.task.id}/report.md`, {
+      headers: { Accept: 'text/markdown', ...llmHeaders() },
+    });
+    if (!res.ok) {
+      let message = `下载失败（HTTP ${res.status}）`;
+      try { const j = await res.json(); message = j.error?.message || message; } catch { /* ignore */ }
+      throw new ApiError(message, { status: res.status });
+    }
+    const blob = await res.blob();
+    const href = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = 'research-report.md';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+    toast('Markdown 已开始下载。', 'success');
+  } catch (err) {
+    handleError(err);
+  }
 };
 
 actions.printReport = () => {

@@ -9,14 +9,14 @@ import {
   markInterruptedJobs, withTaskLock, assertId, newId, nowIso, sanitizeText, sanitizeFileName,
   sha256, audit, pushError, bumpInputVersion, ensureSessionDirs, cleanupSessions,
 } from './lib/store.js';
-import { isPublicMode, runWithContext, currentSessionId } from './lib/context.js';
+import { isPublicMode, runWithContext, currentSessionId, currentLlmConfig } from './lib/context.js';
 import { extractPdf, PdfError } from './lib/pdf.js';
 import {
   createEvidenceIndex, verifyEvidence, evidenceLocationLabel, paperTextFromPlain,
 } from './lib/evidence.js';
 import {
   callJson, llmMode, getModel, getFastModel, getKey, maskKey, isMockEnv, pricing, redact, verifyKey, keySource,
-  getTokenBudgets, getProviderInfo, listProviderPresets,
+  getTokenBudgets, getProviderInfo, listProviderPresets, assertEndpointAllowed,
 } from './lib/llm.js';
 import {
   buildExtractMessages, buildGapMessages, buildGapRepairMessages, buildTopicsMessages,
@@ -326,7 +326,7 @@ function clientIp(req) {
   return String(req.socket?.remoteAddress || '');
 }
 
-function parseLlmHeaders(req) {
+async function parseLlmHeaders(req) {
   const headers = req.headers || {};
   const rawApiKey = String(headers['x-llm-key'] || '');
   const apiKey = rawApiKey.trim();
@@ -364,9 +364,11 @@ function parseLlmHeaders(req) {
     jsonMode = parseJsonModeInput(rawJsonMode);
     if (jsonMode == null) throw invalid('jsonMode 仅支持 true/false 或 1/0。');
   }
+  const normalizedBaseUrl = baseUrl.replace(/\/+$/, '');
+  await assertEndpointAllowed(normalizedBaseUrl);
   return {
     provider,
-    baseUrl: baseUrl.replace(/\/+$/, ''),
+    baseUrl: normalizedBaseUrl,
     apiKey,
     model,
     fastModel,
@@ -971,7 +973,9 @@ async function configureKeyHandler(req, res) {
   if (!PUBLIC_MODE && keySource() === 'env') {
     throw new AppError(409, 'ENV_KEY_PRESENT', '当前 Key 来自环境变量；请修改环境变量后重启服务，而不是写入 .env.local。');
   }
-  const apiKey = String(body.apiKey || '').trim();
+  // Public mode reads the key from the request-scoped X-LLM-Key header; body.apiKey
+  // remains accepted for compatibility, but the web client never puts the key there.
+  const apiKey = String((PUBLIC_MODE ? currentLlmConfig()?.apiKey : '') || body.apiKey || '').trim();
   if (!apiKey) throw new AppError(400, 'KEY_INVALID_FORMAT', 'API Key 不能为空。');
 
   const presets = listProviderPresets();
@@ -1279,7 +1283,7 @@ const server = http.createServer(async (req, res) => {
     const context = {
       sessionId: sid,
       ip: clientIp(req),
-      llm: PUBLIC_MODE ? parseLlmHeaders(req) : null,
+      llm: PUBLIC_MODE ? await parseLlmHeaders(req) : null,
     };
     if (pathname.startsWith('/api/') || pathname === '/api') {
       if (PUBLIC_MODE) enforceRateLimits(context.ip, req.method || 'GET', pathname);

@@ -85,6 +85,7 @@ MOCK=1 ./start.sh
 - 每个浏览器会话使用独立 cookie，任务与上传文件隔离在 `data/sessions/<sid>/`；闲置 24 小时清理。
 - Render 免费实例休眠或重启会丢失临时磁盘（`/tmp/rgw-data`）与会话数据，请及时导出报告。
 - 匿名访问有限流：所有 API 120 次/分钟；模型分析类请求 20 次/分钟；PDF 上传 30 次/分钟；同一会话最多 3 个后台任务。
+- 公共模式默认只允许 https 模型端点，并拒绝 loopback/私网/链路本地/metadata 地址（SSRF 防护）；`PUBLIC_ALLOW_PRIVATE_LLM=1` 仅供本地测试，不要在生产环境开启。
 - 本地单用户模式行为不变：仍只监听 `127.0.0.1`，Key 写入 `.env.local`。
 
 ## 配置模型

@@ -16,3 +16,5 @@ services:
         value: "1"
       - key: DATA_DIR
         value: /tmp/rgw-data
+      - key: PUBLIC_ALLOW_PRIVATE_LLM
+        value: "0"
