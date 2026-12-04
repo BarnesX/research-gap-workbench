@@ -5,7 +5,8 @@
 面向研究生、导师和早期研究者。**工具只辅助选题，不代写论文；所有缺口结论都应回到原文证据核对。**
 
 - GitHub：https://github.com/BarnesX/research-gap-workbench
-- GitHub Pages 入口（当前重定向到临时真实应用；电脑/隧道在线时可用；静态原型见 `/prototype.html`）：https://barnesx.github.io/research-gap-workbench/
+- GitHub Pages 静态界面（可直接展示）：https://barnesx.github.io/research-gap-workbench/
+- 真实应用入口（临时隧道，需服务电脑在线）：https://barnesx.github.io/research-gap-workbench/live.html
 
 ## 功能
 
