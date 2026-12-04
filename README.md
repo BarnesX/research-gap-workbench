@@ -70,7 +70,9 @@ MOCK=1 ./start.sh
 
 ### 一键部署
 
-1. 登录 Render，进入 Dashboard → New → Blueprint。
+直接打开：<https://render.com/deploy?repo=https://github.com/BarnesX/research-gap-workbench>（登录 Render 后按提示授权 GitHub 仓库）。
+
+1. 登录 Render，进入 Dashboard → New → Blueprint（或使用上面的部署链接）。
 2. 连接本仓库；Render 会自动识别根目录 `render.yaml`。
 3. 确认服务名 `research-gap-workbench`、计划 Free、健康检查 `/api/health`，点击 Apply / Deploy。
 4. 构建命令 `npm ci`，启动命令 `node app/server.js`；Render 自动注入 `PORT`，Blueprint 已设置 `PUBLIC_MODE=1`、`COOKIE_SECURE=1`、`NODE_VERSION=24`、`DATA_DIR=/tmp/rgw-data`。
