@@ -218,7 +218,7 @@ export function renderNormalMarkdown(r) {
   lines.push('');
   lines.push(`纳入 ${r.audit.paperCount} 篇文献；识别 ${r.gaps.length} 条研究缺口；生成 ${r.topics.length} 个候选选题。`);
   lines.push('');
-  r.gaps.slice(0, 3).forEach((g, i) => lines.push(`- Top${i + 1} [${g.typeLabel}] ${g.title}`));
+  r.gaps.slice(0, 3).forEach((g, i) => lines.push(`- Top${i + 1} [${g.typeLabel}] ${g.description || g.title}`));
   lines.push('');
   lines.push('候选选题（均为 AI 生成的候选建议，需人工验证）：');
   r.topics.forEach((t, i) => lines.push(`- 选题 ${i + 1}：${t.title}`));

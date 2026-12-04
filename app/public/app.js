@@ -2391,7 +2391,7 @@ function renderNormalReport(r) {
     <h2>一、速读摘要</h2>
     <p class="muted small">纳入 ${r.audit.paperCount} 篇文献；识别 ${r.gaps.length} 条研究缺口；生成 ${r.topics.length} 个候选选题。</p>
     <div class="grid3" style="margin-top:10px">
-      ${r.gaps.slice(0, 3).map((g, i) => `<div class="stat"><b style="font-size:14px">Top${i + 1} · ${esc(g.typeLabel)}</b><span>${esc(g.title)}</span></div>`).join('')}
+      ${r.gaps.slice(0, 3).map((g, i) => `<div class="stat"><b style="font-size:14px">Top${i + 1} · ${esc(g.typeLabel)}</b><span>${esc(g.description || g.title)}</span></div>`).join('')}
     </div>
     <div class="stack" style="margin-top:10px">
       ${r.topics.map((t, i) => `<div class="notice"><b>选题 ${i + 1}：</b>${esc(t.title)}</div>`).join('')}

@@ -29,7 +29,7 @@ import {
   parseLocator, getDoiMetadata, getArxivMetadata, searchSupplement, clearSearchCache,
 } from './lib/search.js';
 
-const APP_VERSION = '1.1.1';
+const APP_VERSION = '1.1.2';
 const PRODUCT_ID = 'MVP-R1';
 const SERVICE_ID = 'research-gap-workbench';
 const MIN_PAPERS = 2;
@@ -1938,7 +1938,7 @@ function cleanGaps(rawGaps, itemsMap) {
       id: newId('g'),
       type: rule[0],
       typeLabel,
-      title: sanitizeText(g.title || `${typeLabel}：${description.slice(0, 48)}`, 240),
+      title: sanitizeText(g.title || `${typeLabel}：${description}`, 240),
       description,
       claimType,
       confidence,
