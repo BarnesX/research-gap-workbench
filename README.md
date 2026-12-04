@@ -1,0 +1,160 @@
+# Research Gap Workbench
+
+一个本地单机的研究缺口与选题工作台：导入一小组文献，抽取结构化字段与逐字证据，识别研究缺口，生成带证据的候选选题，并导出报告。
+
+面向研究生、导师和早期研究者。**工具只辅助选题，不代写论文；所有缺口结论都应回到原文证据核对。**
+
+## 功能
+
+- 文献输入：PDF、DOI/arXiv、粘贴题目+摘要，可混合使用；合计 2–10 篇。
+- 解析确认：题目/作者/年份/摘要 + 研究问题/方法/结论/局限；低置信高亮、可编辑、可重解析。
+- 证据红线：每条缺口至少 1 条逐字原文证据；校验失败不输出；无证据不生成缺口。
+- 研究缺口：理论/方法/情境/数据/冲突/实践空白六类；事实/推断标注；证据矩阵。
+- 候选选题：基于所选缺口生成，关联支撑文献，标注 AI 推断，支持受限追问。
+- 报告导出：页面、复制、Markdown、PDF；含证据附录、审计信息与免责声明。
+- 证据不足报告：没有合格缺口时，给出重合度矩阵、共通主题和补充方向。
+- 本地优先：任务和文献保存在本机 `data/`；不建账号，不依赖云存储。
+
+## 支持模型
+
+首批支持两类接口：
+
+| Provider | 协议 | 典型服务 |
+| --- | --- | --- |
+| `deepseek`（旧版默认） | OpenAI 兼容 | DeepSeek |
+| `openai` | OpenAI 兼容 | OpenAI |
+| `custom` | OpenAI 兼容 | Qwen、Moonshot、Gemini 兼容端点、Ollama、vLLM 等 |
+| `anthropic` | Anthropic 原生 Messages API | Claude |
+
+一次只生效一套配置。设置页保存后写入项目根 `.env.local`；页面只显示掩码，日志与报告不包含 Key。
+
+> 模型必须能稳定输出 JSON。对不支持 `response_format` 的 OpenAI 兼容服务，可关闭 JSON 模式；Anthropic 原生使用提示词约束 JSON。
+
+## 快速开始
+
+要求：Node.js ≥20、npm。
+
+### Windows
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\start.ps1
+```
+
+### macOS / Linux
+
+```bash
+chmod +x ./start.sh
+./start.sh
+```
+
+- 默认只监听 `127.0.0.1`，端口 3000–3010 自动回退。
+- 没有检测到 Key 时进入 Mock 演示模式：零 API 成本、确定性示例数据、不调用外部模型。
+- Mock 演示：
+
+```powershell
+# Windows
+powershell -ExecutionPolicy Bypass -File .\start.ps1 -Mock
+```
+
+```bash
+# macOS / Linux
+MOCK=1 ./start.sh
+```
+
+## 配置模型
+
+### 方式一：页面设置（推荐）
+
+启动后右上角「设置」→「模型与 API Key」：
+
+1. 选择 provider；
+2. 填 Base URL、模型、轻量模型（如适用）；
+3. 输入 API Key；
+4. 「保存并测试」。
+
+成功后自动切换真实模式。Key 只写入本机 `.env.local`（权限 0600）。
+
+### 方式二：环境变量或 `.env.local`
+
+参考 [`.env.example`](./.env.example)，在项目根创建 `.env.local`：
+
+```text
+LLM_PROVIDER=deepseek
+LLM_BASE_URL=https://api.deepseek.com
+LLM_API_KEY=sk-...
+LLM_MODEL=deepseek-v4-pro
+LLM_FAST_MODEL=deepseek-flash
+LLM_JSON_MODE=1
+```
+
+常用变量：
+
+| 变量 | 说明 |
+| --- | --- |
+| `LLM_PROVIDER` | `deepseek` / `openai` / `anthropic` / `custom` |
+| `LLM_BASE_URL` | 服务端点根地址；`custom`/`openai` 必填 |
+| `LLM_API_KEY` | API Key；优先于旧变量 |
+| `LLM_MODEL` / `LLM_FAST_MODEL` | 主模型 / 轻量抽取模型 |
+| `LLM_JSON_MODE` | `1` 发送 `response_format`；`0` 关闭 |
+| `LLM_PRICE_IN_PER_M` / `LLM_PRICE_OUT_PER_M` | 可选，用于费用估算 |
+| `LLM_API_VERSION` | Anthropic 版本，默认 `2023-06-01` |
+
+兼容旧变量：`DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL`、`DEEPSEEK_FAST_MODEL`、`DEEPSEEK_PRICE_IN_PER_M`、`DEEPSEEK_PRICE_OUT_PER_M`、`ANTHROPIC_AUTH_TOKEN`。
+
+### 常见端点示例
+
+| 服务 | `LLM_PROVIDER` | `LLM_BASE_URL` |
+| --- | --- | --- |
+| DeepSeek | `deepseek` | `https://api.deepseek.com` |
+| OpenAI | `openai` | `https://api.openai.com/v1` |
+| Qwen / DashScope | `custom` | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| Moonshot | `custom` | `https://api.moonshot.cn/v1` |
+| Gemini OpenAI 兼容 | `custom` | `https://generativelanguage.googleapis.com/v1beta/openai/` |
+| Ollama | `custom` | `http://127.0.0.1:11434/v1` |
+| vLLM / 本地服务 | `custom` | 例如 `http://127.0.0.1:8000/v1` |
+| Anthropic | `anthropic` | `https://api.anthropic.com` |
+
+具体模型名以服务商文档为准；设置页可编辑。
+
+## 使用流程
+
+1. **新建任务**：填方向、目标，选快速/审阅模式。
+2. **导入文献**：PDF（文本型，单篇 ≤30MB、总量 ≤200MB）、DOI/arXiv、粘贴摘要；合计 2–10 篇。
+3. **解析确认**：检查字段和置信度；低置信项高亮；审阅模式逐项确认。
+4. **联网补充**（可选）：默认关闭；检索 OpenAlex/Crossref；勾选加入；失败不影响主流程。
+5. **缺口分析**：查看 ETA/费用；分析后核对逐字证据；低置信缺口不能进入选题。
+6. **选题生成**：选择 1–5 条缺口；查看候选选题、支撑文献和 AI 推断标注。
+7. **报告导出**：复制、Markdown、PDF；核对证据附录与免责声明。
+
+## 数据与隐私
+
+- 任务、上传文件、结果保存在本机 `data/`。
+- Key 保存在 `.env.local` 或环境变量；页面/日志/报告只显示掩码。
+- 真实模式会把文献文本发送给所选模型服务商；不要导入敏感或未授权材料。
+- 设置中可清除全部本地数据；清除前先导出报告。
+- 仓库不包含 `data/`、`.env.local`、`node_modules/`、`versions/` 与测试大文件。
+
+## 测试
+
+```bash
+npm test
+```
+
+测试脚本与证据在 `tests/`；公开仓库默认忽略大 PDF/截图/抓包文件。
+
+## 限制
+
+- 不支持扫描件/OCR；请使用文本型 PDF 或粘贴摘要。
+- 不接入 CNKI/万方，不提供账号/协作/云同步。
+- 长文抽取按头 70%/尾 30% 截断，会在审计中记录警告。
+- AI 生成的缺口和选题是候选建议；最终判断与引用责任在用户。
+
+## 许可证
+
+MIT，见 [LICENSE](./LICENSE)。
+
+## 在线演示（静态原型）
+
+GitHub Pages 静态交互原型（仅界面演示，不连接真实后端/模型）：
+
+https://barnesx.github.io/research-gap-workbench/

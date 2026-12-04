@@ -1,0 +1,18 @@
+{
+  "name": "research-gap-workbench",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Local research-gap and topic workbench with evidence validation; OpenAI-compatible and Anthropic providers",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node app/server.js",
+    "test": "node app/smoke.mjs"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^4.10.38"
+  }
+}

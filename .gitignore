@@ -1,0 +1,32 @@
+# dependencies
+node_modules/
+
+# local data and secrets
+data/
+.env.local
+.env
+*.local
+
+# version snapshots are kept locally; not part of the public repo
+versions/
+
+# large test evidence / user PDFs / screenshots / captures
+tests/evidence/
+tests/report.md
+tests/acceptance.md
+tests/execution-log.md
+dialog.md
+CHANGELOG.md
+CLAUDE.md
+.claude/
+
+# local installers / unrelated root files
+*.msi
+install.ps1
+install.cmd
+使用说明.txt
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
