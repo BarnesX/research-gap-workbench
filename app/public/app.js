@@ -3,6 +3,7 @@
 const TASK_KEY = 'gapfinder.taskId';
 const STEP_KEY = 'gapfinder.step';
 const WELCOME_KEY = 'gapfinder.welcomeSeen';
+const LLM_SESSION_KEY = 'gapfinder.llmConfig';
 const STEPS = [
   { n: 1, label: '任务创建' }, { n: 2, label: '文献导入' }, { n: 3, label: '解析确认' },
   { n: 4, label: '联网补充' }, { n: 5, label: '缺口分析' }, { n: 6, label: '选题生成' },
@@ -51,6 +52,42 @@ function lsSet(key, value) {
 }
 function lsRemove(key) {
   try { localStorage.removeItem(key); } catch { /* ignore */ }
+}
+
+function getSessionLlm() {
+  try {
+    const raw = sessionStorage.getItem(LLM_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.apiKey) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function setSessionLlm(config) {
+  try {
+    sessionStorage.setItem(LLM_SESSION_KEY, JSON.stringify(config));
+  } catch { /* sessionStorage unavailable: requests will run without a session key */ }
+}
+
+function clearSessionLlm() {
+  try {
+    sessionStorage.removeItem(LLM_SESSION_KEY);
+  } catch { /* ignore */ }
+}
+
+function llmHeaders() {
+  const config = getSessionLlm();
+  if (!config?.apiKey) return {};
+  const headers = { 'X-LLM-Key': config.apiKey };
+  if (config.provider) headers['X-LLM-Provider'] = config.provider;
+  if (config.baseUrl) headers['X-LLM-Base-Url'] = config.baseUrl;
+  if (config.model) headers['X-LLM-Model'] = config.model;
+  if (config.fastModel) headers['X-LLM-Fast-Model'] = config.fastModel;
+  if (typeof config.jsonMode === 'boolean') headers['X-LLM-Json-Mode'] = config.jsonMode ? 'true' : 'false';
+  return headers;
 }
 
 function esc(value) {
@@ -167,7 +204,7 @@ class ApiError extends Error {
 }
 
 async function api(path, { method = 'GET', body } = {}) {
-  const opts = { method, headers: { Accept: 'application/json' } };
+  const opts = { method, headers: { Accept: 'application/json', ...llmHeaders() } };
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -307,12 +344,23 @@ async function saveApiKey(inputId, statusId) {
   if (status) status.textContent = '正在校验 Key 并测试模型服务连通性…';
   try {
     const data = await api('/config/key', { method: 'POST', body: form ? { ...form, apiKey } : { apiKey } });
+    if (data.publicMode) {
+      setSessionLlm({
+        provider: form?.provider || data.provider?.id || '',
+        baseUrl: data.baseUrl || form?.baseUrl || '',
+        model: data.model || form?.model || '',
+        fastModel: data.fastModel || form?.fastModel || form?.model || '',
+        jsonMode: typeof data.jsonMode === 'boolean' ? data.jsonMode : Boolean(form?.jsonMode),
+        apiKey,
+      });
+    }
     if (input) input.value = '';
     try {
       await refreshConfig();
     } catch {
       state.config = {
         ...(state.config || {}),
+        publicMode: data.publicMode === true || state.config?.publicMode === true,
         mode: data.mode,
         model: data.model,
         fastModel: data.fastModel,
@@ -321,7 +369,7 @@ async function saveApiKey(inputId, statusId) {
         jsonMode: data.jsonMode,
         keyConfigured: true,
         keyMasked: data.keyMasked,
-        keySource: 'file',
+        keySource: data.keySource || (data.publicMode ? 'session' : 'file'),
         mock: false,
       };
       render();
@@ -388,7 +436,7 @@ async function loadReport() {
   render();
   try {
     const { report } = await api(`/tasks/${state.task.id}/report`);
-    const res = await fetch(`/api/tasks/${state.task.id}/report.md`, { headers: { Accept: 'text/markdown' } });
+    const res = await fetch(`/api/tasks/${state.task.id}/report.md`, { headers: { Accept: 'text/markdown', ...llmHeaders() } });
     if (!res.ok) {
       let msg = `导出文件读取失败（HTTP ${res.status}）`;
       try { const j = await res.json(); msg = j.error?.message || msg; } catch { /* ignore */ }
@@ -465,10 +513,14 @@ function render() {
   } else if (config.mode === 'real') {
     banner.className = 'mode-banner real';
     const providerLabel = config.provider?.label || '模型服务';
-    banner.textContent = `真实模式：${providerLabel} · ${config.model}；轻量抽取 ${config.fastModel || '—'}；Key 状态：${config.keyMasked || '已配置（掩码）'}`;
+    banner.textContent = config.publicMode
+      ? `真实模式：${providerLabel} · ${config.model}；轻量抽取 ${config.fastModel || '—'}；Key：仅当前浏览器会话（服务端不落盘）`
+      : `真实模式：${providerLabel} · ${config.model}；轻量抽取 ${config.fastModel || '—'}；Key 状态：${config.keyMasked || '已配置（掩码）'}`;
   } else {
     banner.className = 'mode-banner error';
-    banner.textContent = '未配置模型服务 API Key，且未启用 Mock：可以导入/查看文献，但解析与缺口分析不可用。请在 .env.local 配置 LLM_API_KEY，或使用 MVP_MOCK=1 启动。';
+    banner.textContent = config.publicMode
+      ? '未配置你自己的模型 API Key：可以导入/查看文献，但解析与缺口分析不可用。请点击「设置」，填写仅保存在当前浏览器 sessionStorage 的 Key（关闭标签页即清除，服务端不落盘）。'
+      : '未配置模型服务 API Key，且未启用 Mock：可以导入/查看文献，但解析与缺口分析不可用。请在 .env.local 配置 LLM_API_KEY，或使用 MVP_MOCK=1 启动。';
   }
   const stepbar = document.getElementById('stepbar');
   stepbar.innerHTML = STEPS.map((s) => {
@@ -622,6 +674,7 @@ const DEMO_PASTE = [
 function renderS1() {
   const task = state.task;
   const config = state.config || {};
+  const publicMode = config.publicMode === true;
   const isMock = config.mode === 'mock';
   const goals = ['开题', '综述', '选题探索'];
   const modes = [
@@ -649,7 +702,7 @@ function renderS1() {
     <div class="row" style="margin-top:14px">
       <button class="btn btn-primary" data-act="continueTask">继续当前任务</button>
       <button class="btn" data-act="settings">设置与 Key 状态</button>
-      <span class="small muted">新建任务不会删除当前任务数据；如需清理请使用「设置 → 清除全部本地数据」。</span>
+      <span class="small muted">${publicMode ? '新建任务不会删除当前任务数据；如需清理请使用「设置 → 清除本会话数据」。' : '新建任务不会删除当前任务数据；如需清理请使用「设置 → 清除全部本地数据」。'}</span>
     </div>
   </section>` : ''}
   <div class="grid2">
@@ -699,7 +752,7 @@ function renderS1() {
       <div class="stack" style="gap:10px">
         <div class="notice blue"><b>预计耗时</b><br>${config.mode === 'mock' ? 'Mock 模式：约数秒。' : '5–10 篇文献、快速模式、联网关闭：约 3–5 分钟。'}</div>
         <div class="notice"><b>输入上限</b><br>合计 2–10 篇；单篇 PDF ≤30MB；总上传 ≤200MB。</div>
-        <div class="notice"><b>本地优先</b><br>任务与结果保存在本机 data/ 目录；不上传云存储，不建账号。</div>
+        <div class="notice"><b>${publicMode ? '临时会话' : '本地优先'}</b><br>${publicMode ? '任务与结果临时保存在服务端本次浏览器会话目录；闲置 24 小时或服务重启后清空，请及时导出报告。' : '任务与结果保存在本机 data/ 目录；不上传云存储，不建账号。'}</div>
         <div class="notice green"><b>证据红线</b><br>每条缺口至少 1 条逐字原文证据；校验失败不输出；低置信缺口不进入选题。</div>
       </div>
       <div class="divider"></div>
@@ -899,6 +952,7 @@ function uploadPdfXhr(file, force = false, taskId = state.task.id) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/tasks/${taskId}/papers/pdf${force ? '?force=1' : ''}`);
+    for (const [name, value] of Object.entries(llmHeaders())) xhr.setRequestHeader(name, value);
     xhr.upload.onprogress = (e) => {
       if (!e.lengthComputable) return;
       state.upload.percent = Math.round((e.loaded / e.total) * 100);
@@ -2634,13 +2688,16 @@ function providerOptionsHtml(config, selectedId) {
 function providerSummaryHtml(config) {
   const provider = config.provider || {};
   const providerId = provider.id || '';
+  const publicMode = config.publicMode === true;
   const mode = config.mode || 'unconfigured';
   const modeText = mode === 'mock' ? 'Mock 演示模式（确定性示例数据，零 API 成本）'
     : mode === 'real' ? `真实模式（${provider.label || '模型服务'} · ${config.model || '—'}；轻量抽取 ${config.fastModel || '—'}）`
-      : '未配置（不可进行模型分析）';
+      : publicMode ? '未配置（请填写你自己的模型 API Key 后启用）' : '未配置（不可进行模型分析）';
   const keySource = config.keySource;
   const keyText = config.keyConfigured
-    ? `已配置（掩码 ${config.keyMasked || '****'}）${keySource === 'env' ? ' · 来自环境变量' : keySource === 'file' ? ' · 来自 .env.local' : ''}`
+    ? (publicMode
+      ? `已启用（掩码 ${config.keyMasked || '****'}） · 来自当前浏览器会话 sessionStorage`
+      : `已配置（掩码 ${config.keyMasked || '****'}）${keySource === 'env' ? ' · 来自环境变量' : keySource === 'file' ? ' · 来自 .env.local' : ''}`)
     : '未配置';
   return `<div class="notice ${mode === 'unconfigured' ? 'red' : mode === 'mock' ? 'amber' : 'blue'}">
     <b>当前运行模式与 provider</b><br>
@@ -2655,8 +2712,12 @@ function providerSummaryHtml(config) {
 
 function renderKeyConfigForm(prefix, config) {
   const providerId = config.provider?.id || '';
+  const publicMode = config.publicMode === true;
   const anthropic = providerId === 'anthropic';
   const saveAction = prefix === 'firstRun' ? 'saveKeyWelcome' : 'saveKeySettings';
+  const keyPlaceholder = config.keyConfigured
+    ? (publicMode ? '输入新 Key 以替换本会话 Key' : '输入新 Key 以覆盖 .env.local 中的旧 Key')
+    : (publicMode ? '输入你自己的模型 API Key（仅本浏览器会话）' : '输入模型服务 API Key');
   return `<div class="stack" style="gap:10px">
     <div><label class="label" for="${prefix}Provider">模型服务 provider</label>
       <select id="${prefix}Provider" data-change="providerPreset">${providerOptionsHtml(config, providerId)}</select></div>
@@ -2674,9 +2735,9 @@ function renderKeyConfigForm(prefix, config) {
     </div>
     <div>
       <label class="label" for="${prefix}KeyInput">API Key</label>
-      <input type="password" id="${prefix}KeyInput" autocomplete="new-password" spellcheck="false" placeholder="${config.keyConfigured ? '输入新 Key 以覆盖 .env.local 中的旧 Key' : '输入模型服务 API Key'}">
+      <input type="password" id="${prefix}KeyInput" autocomplete="new-password" spellcheck="false" placeholder="${keyPlaceholder}">
       <div class="row" style="margin-top:8px">
-        <button class="btn btn-sm btn-primary" data-act="${saveAction}">保存并测试</button>
+        <button class="btn btn-sm btn-primary" data-act="${saveAction}">${publicMode ? '启用并测试' : '保存并测试'}</button>
         <span class="small muted" id="${prefix}KeyMsg"></span>
       </div>
     </div>
@@ -2706,25 +2767,31 @@ function applyProviderPreset(prefix, providerId) {
 function openSettings() {
   const config = state.config || {};
   const provider = config.provider || {};
-  const envKey = config.keySource === 'env';
+  const publicMode = config.publicMode === true;
+  const envKey = !publicMode && config.keySource === 'env';
+  const keyIntro = publicMode
+    ? 'Key 仅保存在当前浏览器 sessionStorage，关闭标签页即清除；每次请求通过请求头发给服务端，仅在内存中使用，服务端不写入 .env.local、data 或日志。保存前会调用模型服务 <code>/models</code> 测试连通性；日志与响应均不包含 Key。'
+    : '一次只生效一套配置；保存后写入项目根目录 <code>.env.local</code>。前端只在输入时短暂持有 Key，提交后不保存、不回显明文。保存前会调用模型服务 <code>/models</code> 测试连通性；日志与响应均不包含 Key。';
+  const keyBadge = publicMode
+    ? `<span class="badge">${config.keySource === 'session' ? 'Key: 当前浏览器会话' : 'Key: 未配置'}</span>`
+    : `<span class="badge">${envKey ? 'Key: 环境变量' : config.keySource === 'file' ? 'Key: .env.local' : 'Key: 未配置'}</span>`;
   const body = `<div class="stack">
     ${providerSummaryHtml(config)}
     <div class="card tight">
-      <h3>模型与 API Key（仅本地）</h3>
-      <p class="muted small" style="margin-top:4px">一次只生效一套配置；保存后写入项目根目录 <code>.env.local</code>。前端只在输入时短暂持有 Key，提交后不保存、不回显明文。保存前会调用模型服务 <code>/models</code> 测试连通性；日志与响应均不包含 Key。</p>
+      <h3>模型与 API Key（${publicMode ? '仅当前浏览器会话' : '仅本地'}）</h3>
+      <p class="muted small" style="margin-top:4px">${keyIntro}</p>
       ${envKey ? '<div class="notice blue">当前 Key 来自环境变量（LLM_API_KEY 优先，兼容 DEEPSEEK_API_KEY / ANTHROPIC_AUTH_TOKEN）。如需更换，请修改环境变量并重启服务。</div>' : renderKeyConfigForm('settings', config)}
-      <div class="pre mono" style="margin-top:8px">LLM_PROVIDER=${esc(provider.id || '')}
+      ${publicMode ? '<div class="row" style="margin-top:8px"><button class="btn btn-sm btn-ghost" data-act="clearSessionKey">清除本会话 Key</button></div>' : `<div class="pre mono" style="margin-top:8px">LLM_PROVIDER=${esc(provider.id || '')}
 LLM_BASE_URL=${esc(config.baseUrl || '')}
 LLM_API_KEY=sk-...
 LLM_MODEL=${esc(config.model || '')}
 LLM_FAST_MODEL=${esc(config.fastModel || '')}
-LLM_JSON_MODE=${config.jsonMode ? '1' : '0'}</div>
+LLM_JSON_MODE=${config.jsonMode ? '1' : '0'}</div>`}
       <div class="small muted" style="margin-top:6px">当前模型 ${esc(config.model || '—')}；轻量抽取 ${esc(config.fastModel || '—')}；可用 LLM_MODEL / LLM_FAST_MODEL 覆盖。Token 预算：gaps/topics ${esc(config.maxTokens?.pro ?? 24000)}，追问 ${esc(config.maxTokens?.followup ?? 12000)}，抽取 ${esc(config.maxTokens?.extract ?? 4000)}，自动扩容上限 ${esc(config.maxTokens?.cap ?? 65536)}。不要将 Key 写入代码、截图或聊天记录。</div>
       <div class="row" style="margin-top:8px">
         <span class="badge">${config.mode === 'mock' ? 'MVP_MOCK=1' : config.mode === 'real' ? `${esc(provider.label || '模型服务')} 真实调用` : '未就绪'}</span>
-        <span class="badge">${envKey ? 'Key: 环境变量' : config.keySource === 'file' ? 'Key: .env.local' : 'Key: 未配置'}</span>
-        <span class="badge">端口 3000–3010 自动回退</span>
-        <span class="badge">仅 127.0.0.1</span>
+        ${keyBadge}
+        ${publicMode ? '' : '<span class="badge">端口 3000–3010 自动回退</span><span class="badge">仅 127.0.0.1</span>'}
       </div>
     </div>
     <div class="card tight">
@@ -2734,17 +2801,19 @@ LLM_JSON_MODE=${config.jsonMode ? '1' : '0'}</div>
       <div class="small muted">实际 token 与费用估算会记录在任务审计视图与报告中。</div>
     </div>
     <div class="card tight">
-      <h3>本地数据</h3>
-      <p class="muted small" style="margin-top:4px">任务、文献与结果保存在本机 data/ 目录；不建账号、不上传云存储。<b>清除全部本地数据</b>会删除任务、上传文件、结果与历史，不删除 .env.local 中的 Key。</p>
+      <h3>${publicMode ? '本会话数据' : '本地数据'}</h3>
+      <p class="muted small" style="margin-top:4px">${publicMode
+        ? '任务、上传文件与结果临时保存在服务端本次浏览器会话目录；闲置 24 小时或服务重启后清空，请及时导出报告。清除只影响当前会话，不影响其他访问者。'
+        : '任务、文献与结果保存在本机 data/ 目录；不建账号、不上传云存储。<b>清除全部本地数据</b>会删除任务、上传文件、结果与历史，不删除 .env.local 中的 Key。'}</p>
       <div class="row" style="margin-top:8px">
         <button class="btn btn-sm" data-act="startWelcome">重新查看新手引导</button>
         <button class="btn btn-sm" data-act="privacy">隐私与数据说明</button>
-        <button class="btn btn-sm btn-danger" data-act="clearData">清除全部本地数据</button>
+        <button class="btn btn-sm btn-danger" data-act="clearData">${publicMode ? '清除本会话数据' : '清除全部本地数据'}</button>
       </div>
     </div>
     <div class="card tight">
       <h3>关于</h3>
-      <p class="muted small" style="margin-top:4px">研究缺口与选题工作台 · MVP-R1 · app v${esc(config.appVersion || '0.1.0')} · 依据 04-PRD v0.6 与 07-开发计划 v0.5。<br>本工具仅辅助研究选题，不代写论文正文。</p>
+      <p class="muted small" style="margin-top:4px">研究缺口与选题工作台 · MVP-R1 · app v${esc(config.appVersion || '0.1.0')} · 依据 04-PRD v0.7 与 07-开发计划 v0.6。<br>本工具仅辅助研究选题，不代写论文正文。</p>
     </div>
   </div>`;
   openModal('设置', body, [{ label: '关闭' }], true);
@@ -2772,9 +2841,17 @@ function openHelp() {
 function openPrivacy() {
   const config = state.config || {};
   const provider = config.provider || {};
+  const publicMode = config.publicMode === true;
   const providerLabel = provider.label || '模型服务';
   const providerTarget = config.baseUrl ? `${providerLabel} 模型服务（${config.baseUrl}）` : `${providerLabel} 模型服务`;
-  const body = `<div class="stack">
+  const body = publicMode ? `<div class="stack">
+    <div class="notice blue"><b>公共试用</b><br>无需账号。任务、文献文件、页级文本、缺口、选题与报告临时保存在服务端本次浏览器会话目录；闲置 24 小时或服务重启后清空，请及时导出报告。</div>
+    <div class="notice amber"><b>会发送给模型服务的内容</b><br>真实模式下，为完成解析/缺口/选题，文献题目、摘要与相关文本片段会发送给 ${esc(providerTarget)}。本产品不向其他第三方持久化数据；模型服务商的留存政策不受本产品控制，请勿导入敏感或未授权材料。</div>
+    <div class="notice"><b>Key</b><br>你的 API Key 仅保存在当前浏览器 sessionStorage；每次请求通过请求头发送，服务端仅在请求与后台任务内存中使用，不写入 .env.local、data、日志或报告，也不使用服务器预置 Key。关闭标签页后浏览器会清除该 Key。</div>
+    <div class="notice"><b>联网补充</b><br>仅在用户开启并点击检索后，向 OpenAlex / Crossref 发送检索关键词；不发送文献全文或 Key。</div>
+    <div class="notice"><b>清除数据</b><br>设置 → 清除本会话数据（二次确认）仅删除当前会话的任务、上传文件、结果与历史，不影响其他访问者。</div>
+    <div class="notice green"><b>证据边界</b><br>报告为 AI 辅助材料，不构成学术结论，不代写正文；引用与证据须逐条核对原文。</div>
+  </div>` : `<div class="stack">
     <div class="notice blue"><b>本地优先</b><br>任务、文献文件、页级文本、缺口、选题与报告保存在本机 data/ 目录；不建账号、不上传云存储。</div>
     <div class="notice amber"><b>会发送给模型服务的内容</b><br>真实模式下，为完成解析/缺口/选题，文献题目、摘要与相关文本片段会发送给 ${esc(providerTarget)}。本产品不向其他第三方持久化数据；模型服务商的留存政策不受本产品控制，请勿导入敏感或未授权材料。</div>
     <div class="notice"><b>Key</b><br>API Key 仅保存在 .env.local 或环境变量中；前端只显示「已配置/掩码」，不会回显明文；日志脱敏。</div>
@@ -2797,9 +2874,25 @@ actions.saveKeyWelcome = async () => {
   const data = await saveApiKey('firstRunKeyInput', 'firstRunKeyMsg');
   if (data) openWelcome(1);
 };
+actions.clearSessionKey = async () => {
+  clearSessionLlm();
+  try {
+    await refreshConfig();
+  } catch { /* keep the previous view; the key is still cleared locally */ }
+  openSettings();
+  toast('已清除本会话 Key；关闭标签页后浏览器也会自动清除。', 'success');
+};
 
 actions.clearData = async () => {
-  const first = await askConfirm('清除全部本地数据', '将删除全部任务、上传文件、解析结果、缺口、选题、报告与历史，且不可撤销。.env.local 中的 API Key 不会被删除。是否继续？', '继续', true);
+  const publicMode = state.config?.publicMode === true;
+  const first = await askConfirm(
+    publicMode ? '清除本会话数据' : '清除全部本地数据',
+    publicMode
+      ? '将删除本次浏览器会话的全部任务、上传文件、解析结果、缺口、选题、报告与历史，且不可撤销；不影响其他访问者。是否继续？'
+      : '将删除全部任务、上传文件、解析结果、缺口、选题、报告与历史，且不可撤销。.env.local 中的 API Key 不会被删除。是否继续？',
+    '继续',
+    true,
+  );
   if (!first) return;
   const word = await askText('二次确认', '请输入「清除全部」以确认删除全部本地任务数据。', '清除全部');
   if (word !== '清除全部') {
@@ -2828,7 +2921,7 @@ actions.clearData = async () => {
   lsRemove(STEP_KEY);
   stopPolling();
   render();
-  toast('已清除全部本地任务数据。', 'success');
+  toast(publicMode ? '已清除本次会话的任务数据。' : '已清除全部本地任务数据。', 'success');
 };
 
 function markWelcomeSeen() {
@@ -2837,13 +2930,14 @@ function markWelcomeSeen() {
 
 function openWelcome(step = 0) {
   const config = state.config || {};
+  const publicMode = config.publicMode === true;
   let body = '';
   let modalActions = [];
   if (step === 0) {
     body = `<div class="stack">
       <div class="notice blue"><b>欢迎使用研究缺口与选题工作台（MVP-R1）。</b>七步向导会带你走完：导入文献 → 解析确认 → 缺口 → 选题 → 报告。</div>
       <div class="notice amber"><b>证据优先</b>：每条缺口都必须有逐字原文证据；没有证据的结论不会输出。</div>
-      <div class="notice"><b>本地单机</b>：仅绑定 127.0.0.1；任务保存在本机；可一键清除。</div>
+      <div class="notice"><b>${publicMode ? '公共试用' : '本地单机'}</b>：${publicMode ? '无需账号；任务临时保存在服务端本次浏览器会话目录，闲置 24 小时或服务重启后清空。' : '仅绑定 127.0.0.1；任务保存在本机；可一键清除。'}</div>
     </div>`;
     modalActions = [
       { label: '跳过', run: () => { markWelcomeSeen(); } },
@@ -2853,27 +2947,37 @@ function openWelcome(step = 0) {
     const mode = config.mode || 'unconfigured';
     const provider = config.provider || {};
     const providerLabel = provider.label || '模型服务';
-    const envKey = config.keySource === 'env';
+    const envKey = !publicMode && config.keySource === 'env';
     body = `<div class="stack">
       ${providerSummaryHtml(config)}
-      <div class="notice"><b>当前运行模式</b><br>${esc(mode === 'mock' ? 'Mock 演示模式：零 API 成本，结果为确定性示例数据。' : mode === 'real' ? `真实模式：${providerLabel} · ${config.model}；轻量抽取 ${config.fastModel}。` : '未配置模型服务 Key，分析不可用。')}</div>
-      ${envKey ? '<div class="notice blue">Key 已从环境变量读取。如需更换，请修改环境变量后重启服务。</div>' : `
+      <div class="notice"><b>当前运行模式</b><br>${esc(mode === 'mock' ? 'Mock 演示模式：零 API 成本，结果为确定性示例数据。' : mode === 'real' ? `真实模式：${providerLabel} · ${config.model}；轻量抽取 ${config.fastModel}。` : publicMode ? '未填写你自己的模型 API Key，分析不可用。' : '未配置模型服务 Key，分析不可用。')}</div>
+      ${envKey ? '<div class="notice blue">Key 已从环境变量读取。如需更换，请修改环境变量后重启服务。</div>' : (publicMode ? `
+        <div class="notice blue"><b>启用你自己的 Key</b><br>Key 仅保存在当前浏览器 sessionStorage，关闭标签页即清除；每次请求通过请求头发给服务端，仅在内存中使用，服务端不写入 .env.local、data 或日志。保存前会调用模型服务 <code>/models</code> 做最小连通测试。</div>
+        ${renderKeyConfigForm('firstRun', config)}
+      ` : `
         <div class="notice blue"><b>配置并测试 Key（可选）</b><br>一次只生效一套配置；保存后写入 .env.local。Key 仅发送到本机服务，由服务调用当前模型服务 <code>/models</code> 做最小连通测试；成功后切换为真实模式。前端不保存、不回显明文。</div>
         ${renderKeyConfigForm('firstRun', config)}
-      `}
-      <div class="notice amber">没有 Key 时，可设置 MVP_MOCK=1（或运行 <code>start.ps1 -Mock</code>）体验完整流程；Mock 结果不代表真实分析。</div>
+      `)}
+      <div class="notice amber">${publicMode ? '公共模式不使用服务器端预置 Key；未填写 Key 时只能导入/查看文献，无法进行模型分析。' : '没有 Key 时，可设置 MVP_MOCK=1（或运行 <code>start.ps1 -Mock</code>）体验完整流程；Mock 结果不代表真实分析。'}</div>
     </div>`;
     modalActions = [
       { label: '上一步', run: () => { openWelcome(0); return false; } },
       { label: '下一步', kind: 'primary', run: () => { openWelcome(2); return false; } },
     ];
   } else {
-    body = `<div class="stack">
+    body = publicMode ? `<div class="stack">
+      <div class="notice green"><b>准备好了。</b>导入你自己的文献，解析后分析缺口与候选选题。</div>
+      <div class="notice">任务与上传文件临时保存在本次浏览器会话目录；闲置 24 小时或服务重启后清空，请及时导出报告。</div>
+      <div class="small muted">术语提示：「研究缺口」是文献中未被回答、未被充分研究或结论冲突的问题；本工具只输出有逐字证据的缺口。</div>
+    </div>` : `<div class="stack">
       <div class="notice green"><b>准备好了。</b>建议先点「载入示例项目（3 篇）」体验完整链路；也可以导入自己的文献。</div>
       <div class="notice">首个任务建议：Mock 模式 → 载入示例项目 → 缺口分析 → 选题 → 报告导出。异常路径可在 S1 选择「证据不足」「模型错误」「单缺口」场景。</div>
       <div class="small muted">术语提示：「研究缺口」是文献中未被回答、未被充分研究或结论冲突的问题；本工具只输出有逐字证据的缺口。</div>
     </div>`;
-    modalActions = [
+    modalActions = publicMode ? [
+      { label: '上一步', run: () => { openWelcome(1); return false; } },
+      { label: '完成', kind: 'primary', run: () => { markWelcomeSeen(); } },
+    ] : [
       { label: '上一步', run: () => { openWelcome(1); return false; } },
       { label: '完成', run: () => { markWelcomeSeen(); } },
       {

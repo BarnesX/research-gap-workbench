@@ -64,6 +64,29 @@ powershell -ExecutionPolicy Bypass -File .\start.ps1 -Mock
 MOCK=1 ./start.sh
 ```
 
+## 在线公共试用 / Render 一键部署
+
+仓库根目录的 `render.yaml` 是 Render Blueprint：部署为免费 Node 服务，匿名访问者各自在页面设置中填写自己的模型 API Key，真实调用所选模型服务。
+
+### 一键部署
+
+1. 登录 Render，进入 Dashboard → New → Blueprint。
+2. 连接本仓库；Render 会自动识别根目录 `render.yaml`。
+3. 确认服务名 `research-gap-workbench`、计划 Free、健康检查 `/api/health`，点击 Apply / Deploy。
+4. 构建命令 `npm ci`，启动命令 `node app/server.js`；Render 自动注入 `PORT`，Blueprint 已设置 `PUBLIC_MODE=1`、`COOKIE_SECURE=1`、`NODE_VERSION=24`、`DATA_DIR=/tmp/rgw-data`。
+5. 部署完成后使用 Render 分配的域名访问（本仓库不预设线上地址）。
+
+可选：设置 `PUBLIC_HOST=你的服务域名` 以限制 Host 头；本地用 HTTP 调试公共模式时设置 `COOKIE_SECURE=0`。
+
+### 公共模式的 Key 与数据
+
+- 每个访问者的 Key 只保存在浏览器 `sessionStorage`，关闭标签页即清除；每次 API 请求通过 `X-LLM-*` 请求头发送。
+- 服务端仅在请求与后台任务内存中使用 Key，不写入 `.env.local`、`data/`、日志或报告；公共模式忽略服务器全局 `LLM_API_KEY` / `DEEPSEEK_API_KEY` / `ANTHROPIC_AUTH_TOKEN`。
+- 每个浏览器会话使用独立 cookie，任务与上传文件隔离在 `data/sessions/<sid>/`；闲置 24 小时清理。
+- Render 免费实例休眠或重启会丢失临时磁盘（`/tmp/rgw-data`）与会话数据，请及时导出报告。
+- 匿名访问有限流：所有 API 120 次/分钟；模型分析类请求 20 次/分钟；PDF 上传 30 次/分钟；同一会话最多 3 个后台任务。
+- 本地单用户模式行为不变：仍只监听 `127.0.0.1`，Key 写入 `.env.local`。
+
 ## 配置模型
 
 ### 方式一：页面设置（推荐）

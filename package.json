@@ -1,6 +1,6 @@
 {
   "name": "research-gap-workbench",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "private": true,
   "description": "Local research-gap and topic workbench with evidence validation; OpenAI-compatible and Anthropic providers",
   "type": "module",

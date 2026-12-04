@@ -7,8 +7,9 @@ import {
   AppError, ROOT_DIR, PUBLIC_DIR, ensureDirs, createTaskObject, saveTask, loadTask,
   deleteTask, savePaperText, loadPaperText, savePdf, readPdf, deletePaperFiles, clearAll,
   markInterruptedJobs, withTaskLock, assertId, newId, nowIso, sanitizeText, sanitizeFileName,
-  sha256, audit, pushError, bumpInputVersion,
+  sha256, audit, pushError, bumpInputVersion, ensureSessionDirs, cleanupSessions,
 } from './lib/store.js';
+import { isPublicMode, runWithContext, currentSessionId } from './lib/context.js';
 import { extractPdf, PdfError } from './lib/pdf.js';
 import {
   createEvidenceIndex, verifyEvidence, evidenceLocationLabel, paperTextFromPlain,
@@ -29,7 +30,13 @@ import {
   parseLocator, getDoiMetadata, getArxivMetadata, searchSupplement, clearSearchCache,
 } from './lib/search.js';
 
-const APP_VERSION = '1.1.2';
+const APP_VERSION = '1.2.0';
+const PUBLIC_MODE = isPublicMode();
+const SESSION_COOKIE = 'rgw_sid';
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_JOBS_PER_SESSION = 3;
+const SESSION_ID_RE = /^[a-f0-9]{48}$/;
+const COOKIE_SECURE = !/^(0|false|no|off)$/i.test(String(process.env.COOKIE_SECURE ?? '1').trim());
 const PRODUCT_ID = 'MVP-R1';
 const SERVICE_ID = 'research-gap-workbench';
 const MIN_PAPERS = 2;
@@ -61,6 +68,8 @@ const PROVIDER_IDS = ['deepseek', 'openai', 'anthropic', 'custom'];
 const ESTIMATE_TOKENS = { inLow: 60000, inHigh: 300000, outLow: 8000, outHigh: 45000 };
 const MANAGED_ENV_KEY_RE = /^(?:LLM_[A-Z0-9_]+|DEEPSEEK_API_KEY|DEEPSEEK_MODEL|DEEPSEEK_FAST_MODEL|DEEPSEEK_PRICE_IN_PER_M|DEEPSEEK_PRICE_OUT_PER_M|ANTHROPIC_AUTH_TOKEN)$/;
 const runningJobs = new Map();
+const sessions = new Map();
+const rateBuckets = new Map();
 let serverPort = 0;
 
 async function loadEnvLocal() {
@@ -93,11 +102,13 @@ async function loadEnvLocal() {
   const effectiveKeyName = KEY_ENV_NAMES.find((name) => String(process.env[name] || '').trim());
   if (effectiveKeyName) process.env.GAPFINDER_KEY_SOURCE = keyOrigins.get(effectiveKeyName) || 'env';
 }
-try {
-  await loadEnvLocal();
-} catch (err) {
-  console.error(`[startup] 读取 .env.local 失败：${err.message}`);
-  process.exit(1);
+if (!PUBLIC_MODE) {
+  try {
+    await loadEnvLocal();
+  } catch (err) {
+    console.error(`[startup] 读取 .env.local 失败：${err.message}`);
+    process.exit(1);
+  }
 }
 
 function log(level, message, meta = {}) {
@@ -112,6 +123,9 @@ function currentProviderLabel() {
 }
 
 function keyMissingMessage(action) {
+  if (PUBLIC_MODE) {
+    return `请在设置中填写你自己的模型 API Key（仅保存在当前浏览器会话），无法${action}。`;
+  }
   return `未配置模型服务 API Key（当前 provider：${currentProviderLabel()}），无法${action}。请配置 .env.local 或使用 MVP_MOCK=1。`;
 }
 
@@ -129,7 +143,8 @@ function hasControlChars(value) {
 
 function resolveConfiguredBaseUrl(raw, preset, providerId) {
   const explicit = raw == null ? '' : String(raw).trim();
-  const resolved = explicit || preset.baseUrl || String(process.env.LLM_BASE_URL || '').trim();
+  const envFallback = PUBLIC_MODE ? '' : String(process.env.LLM_BASE_URL || '').trim();
+  const resolved = explicit || preset.baseUrl || envFallback;
   if ((providerId === 'custom' || providerId === 'openai') && !resolved) {
     throw new AppError(400, 'BASE_URL_REQUIRED', `${preset.label} 需要 Base URL；请填写 http/https 地址。`);
   }
@@ -162,7 +177,9 @@ function buildCostEstimate(mode, priceInfo) {
       low: 0,
       high: 0,
       configured: false,
-      note: '当前模型服务的价格未配置，无法预估费用；请设置 LLM_PRICE_IN_PER_M / LLM_PRICE_OUT_PER_M。',
+      note: PUBLIC_MODE
+        ? '当前模型服务的价格未配置，无法预估费用；实际费用以你的模型服务商账单为准。'
+        : '当前模型服务的价格未配置，无法预估费用；请设置 LLM_PRICE_IN_PER_M / LLM_PRICE_OUT_PER_M。',
     };
   }
   const low = (ESTIMATE_TOKENS.inLow / 1e6) * priceInfo.inputPerMillion
@@ -205,19 +222,35 @@ function sendError(res, err, reqId) {
   const code = err instanceof AppError ? err.code : 'INTERNAL_ERROR';
   const message = err instanceof AppError ? err.message : '服务内部错误；请重试或查看本地控制台。';
   if (!(err instanceof AppError)) log('error', `unhandled: ${err?.stack || err}`, { reqId });
-  sendJson(res, status, {
-    error: {
-      code,
-      message: redact(message),
-      details: err instanceof AppError ? err.details || null : null,
-      requestId: reqId,
-    },
-  });
+  const error = {
+    code,
+    message: redact(message),
+    details: err instanceof AppError ? err.details || null : null,
+    requestId: reqId,
+  };
+  if (err instanceof AppError && Number.isFinite(err.retryAfter)) error.retryAfter = err.retryAfter;
+  sendJson(res, status, { error });
+}
+
+function hostHeaderName(rawValue) {
+  const raw = String(rawValue || '').toLowerCase();
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']');
+    return end > 0 ? raw.slice(1, end) : raw;
+  }
+  return raw.split(':')[0];
 }
 
 function checkHost(req) {
-  const raw = String(req.headers.host || '').toLowerCase();
-  const hostname = raw.startsWith('[') ? raw.slice(1, raw.indexOf(']')) : raw.split(':')[0];
+  const hostname = hostHeaderName(req.headers.host);
+  if (PUBLIC_MODE) {
+    const required = String(process.env.PUBLIC_HOST || '').trim();
+    if (!required) return;
+    if (hostname !== hostHeaderName(required)) {
+      throw new AppError(403, 'HOST_NOT_ALLOWED', '请求主机名不被允许。');
+    }
+    return;
+  }
   if (!['127.0.0.1', 'localhost'].includes(hostname)) {
     throw new AppError(403, 'HOST_NOT_ALLOWED', '仅允许通过 127.0.0.1 或 localhost 访问。');
   }
@@ -226,6 +259,14 @@ function checkHost(req) {
 function checkOrigin(req) {
   const origin = req.headers.origin;
   if (!origin) return;
+  if (PUBLIC_MODE) {
+    let u;
+    try { u = new URL(origin); } catch { throw new AppError(403, 'ORIGIN_NOT_ALLOWED', '请求来源无效。'); }
+    if (String(u.host).toLowerCase() !== String(req.headers.host || '').toLowerCase()) {
+      throw new AppError(403, 'ORIGIN_NOT_ALLOWED', '请求来源与当前站点不一致，已拒绝。');
+    }
+    return;
+  }
   let u;
   try { u = new URL(origin); } catch { throw new AppError(403, 'ORIGIN_NOT_ALLOWED', '请求来源无效。'); }
   const hostname = u.hostname.toLowerCase();
@@ -235,6 +276,141 @@ function checkOrigin(req) {
   const port = u.port || (u.protocol === 'https:' ? '443' : '80');
   if (String(port) !== String(serverPort)) {
     throw new AppError(403, 'ORIGIN_NOT_ALLOWED', '请求来源端口与本地服务不一致，已拒绝。');
+  }
+}
+
+function parseCookieHeader(raw) {
+  const out = {};
+  for (const part of String(raw || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const name = part.slice(0, idx).trim();
+    if (!name) continue;
+    out[name] = part.slice(idx + 1).trim();
+  }
+  return out;
+}
+
+function ensurePublicSession(req, res) {
+  const cookies = parseCookieHeader(req.headers.cookie);
+  let sid = cookies[SESSION_COOKIE];
+  if (!SESSION_ID_RE.test(String(sid || ''))) {
+    sid = crypto.randomBytes(24).toString('hex');
+  }
+  const now = Date.now();
+  const existing = sessions.get(sid);
+  if (existing) {
+    existing.lastSeenAt = now;
+  } else {
+    sessions.set(sid, { createdAt: now, lastSeenAt: now });
+  }
+  // Refresh the cookie on every non-health request so Max-Age tracks activity,
+  // not the first visit (idle TTL = 24h).
+  const attrs = [
+    `${SESSION_COOKIE}=${sid}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+  ];
+  if (COOKIE_SECURE) attrs.push('Secure');
+  res.setHeader('Set-Cookie', attrs.join('; '));
+  return sid;
+}
+
+function clientIp(req) {
+  if (PUBLIC_MODE) {
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (forwarded) return forwarded;
+  }
+  return String(req.socket?.remoteAddress || '');
+}
+
+function parseLlmHeaders(req) {
+  const headers = req.headers || {};
+  const rawApiKey = String(headers['x-llm-key'] || '');
+  const apiKey = rawApiKey.trim();
+  if (!apiKey) return null;
+  const invalid = (reason) => new AppError(400, 'INVALID_LLM_HEADER', `模型请求头无效：${reason}`);
+  if (apiKey.length < 8 || apiKey.length > 500 || /\s/.test(rawApiKey)) {
+    throw invalid('API Key 需为 8–500 个字符且不含空白字符。');
+  }
+  const provider = String(headers['x-llm-provider'] || '').trim().toLowerCase();
+  if (!PROVIDER_IDS.includes(provider)) {
+    throw invalid('provider 仅支持 deepseek / openai / anthropic / custom。');
+  }
+  const model = String(headers['x-llm-model'] || '').trim().slice(0, 120);
+  if (!model) throw invalid('model 不能为空。');
+  let fastModel = String(headers['x-llm-fast-model'] || '').trim().slice(0, 120);
+  if (!fastModel) fastModel = model;
+  const preset = listProviderPresets().find((p) => p.id === provider);
+  const baseUrl = String(headers['x-llm-base-url'] || '').trim() || preset?.baseUrl || '';
+  if (!baseUrl) throw invalid('baseUrl 必须是 http/https 地址。');
+  let parsed;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw invalid('baseUrl 必须是 http/https 地址。');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw invalid('baseUrl 必须是 http/https 地址。');
+  }
+  if (parsed.username || parsed.password) {
+    throw invalid('baseUrl 不得包含用户名或密码。');
+  }
+  let jsonMode = true;
+  const rawJsonMode = String(headers['x-llm-json-mode'] ?? '').trim();
+  if (rawJsonMode) {
+    jsonMode = parseJsonModeInput(rawJsonMode);
+    if (jsonMode == null) throw invalid('jsonMode 仅支持 true/false 或 1/0。');
+  }
+  return {
+    provider,
+    baseUrl: baseUrl.replace(/\/+$/, ''),
+    apiKey,
+    model,
+    fastModel,
+    jsonMode,
+  };
+}
+
+const RATE_WINDOW_MS = 60 * 1000;
+
+function rateLimitHit(ip, kind, limit) {
+  const now = Date.now();
+  const key = `${ip}|${kind}`;
+  let bucket = rateBuckets.get(key);
+  if (!bucket) {
+    bucket = [];
+    rateBuckets.set(key, bucket);
+  }
+  while (bucket.length && bucket[0] <= now - RATE_WINDOW_MS) bucket.shift();
+  if (bucket.length >= limit) {
+    const retryAfter = Math.max(1, Math.ceil((bucket[0] + RATE_WINDOW_MS - now) / 1000));
+    const err = new AppError(429, 'RATE_LIMITED', `请求过于频繁，请 ${retryAfter} 秒后重试。`, { retryAfter });
+    err.retryAfter = retryAfter;
+    throw err;
+  }
+  bucket.push(now);
+}
+
+function enforceRateLimits(ip, method, pathname) {
+  rateLimitHit(ip, 'api', 120);
+  if (method !== 'POST') return;
+  if (pathname === '/api/config/key'
+    || /^\/api\/tasks\/[^/]+\/(parse|analyze|topics|followup|supplement\/search)$/.test(pathname)) {
+    rateLimitHit(ip, 'llm', 20);
+  }
+  if (/^\/api\/tasks\/[^/]+\/papers\/pdf$/.test(pathname)) {
+    rateLimitHit(ip, 'upload', 30);
+  }
+}
+
+function cleanupRateBuckets() {
+  const cutoff = Date.now() - RATE_WINDOW_MS;
+  for (const [key, bucket] of rateBuckets) {
+    while (bucket.length && bucket[0] <= cutoff) bucket.shift();
+    if (!bucket.length) rateBuckets.delete(key);
   }
 }
 
@@ -732,7 +908,10 @@ async function clearAllHandler(req, res) {
   if (body.confirm !== 'DELETE_ALL_LOCAL_DATA') {
     throw new AppError(400, 'CONFIRM_REQUIRED', '需要二次确认：confirm 必须为 DELETE_ALL_LOCAL_DATA。');
   }
-  const tokens = [...runningJobs.values()];
+  const sid = currentSessionId();
+  const tokens = PUBLIC_MODE
+    ? [...runningJobs.values()].filter((token) => token.sessionId === sid)
+    : [...runningJobs.values()];
   for (const token of tokens) {
     token.cancelled = true;
     token.deletedByClear = true;
@@ -789,7 +968,7 @@ async function persistKeyToEnvFile(config) {
 
 async function configureKeyHandler(req, res) {
   const body = await readJsonBody(req);
-  if (keySource() === 'env') {
+  if (!PUBLIC_MODE && keySource() === 'env') {
     throw new AppError(409, 'ENV_KEY_PRESENT', '当前 Key 来自环境变量；请修改环境变量后重启服务，而不是写入 .env.local。');
   }
   const apiKey = String(body.apiKey || '').trim();
@@ -831,6 +1010,27 @@ async function configureKeyHandler(req, res) {
   }
 
   const verified = await verifyKey({ provider: requestedProvider, baseUrl, apiKey, model });
+  if (PUBLIC_MODE) {
+    log('info', 'session model service key verified', {
+      provider: requestedProvider, keySource: 'session',
+    });
+    sendJson(res, 200, {
+      ok: true,
+      publicMode: true,
+      keyConfigured: true,
+      keySource: 'session',
+      keyMasked: maskKey(apiKey),
+      mode: 'real',
+      model,
+      fastModel,
+      provider: { id: requestedProvider, label: preset.label },
+      baseUrl,
+      jsonMode,
+      availableModels: (verified.models || []).slice(0, 20),
+      message: 'Key 已在本次浏览器会话启用并通过连通测试；仅保存在浏览器 sessionStorage，服务端不落盘。',
+    });
+    return;
+  }
   const priceInRaw = String(process.env.LLM_PRICE_IN_PER_M || process.env.DEEPSEEK_PRICE_IN_PER_M || '').trim();
   const priceOutRaw = String(process.env.LLM_PRICE_OUT_PER_M || process.env.DEEPSEEK_PRICE_OUT_PER_M || '').trim();
   const priceIn = hasControlChars(priceInRaw) ? '' : priceInRaw;
@@ -887,6 +1087,7 @@ async function handleApi(req, res, pathname) {
       product: PRODUCT_ID,
       version: APP_VERSION,
       appVersion: APP_VERSION,
+      publicMode: PUBLIC_MODE,
       mode: llmMode(),
       model: getModel(),
       fastModel: getFastModel(),
@@ -912,7 +1113,7 @@ async function handleApi(req, res, pathname) {
     const p = pricing();
     const info = getProviderInfo();
     const estimate = buildCostEstimate(mode, p);
-    sendJson(res, 200, {
+    const shared = {
       service: SERVICE_ID,
       product: PRODUCT_ID,
       appVersion: APP_VERSION,
@@ -944,8 +1145,22 @@ async function handleApi(req, res, pathname) {
       web: { defaultEnabled: false, sources: ['OpenAlex', 'Crossref'] },
       pricing: p,
       costEstimate: estimate,
-      envFile: '.env.local',
       disclaimer: '本工具仅辅助研究选题，不代写论文正文；所有缺口结论须回到原文证据核对。',
+    };
+    if (PUBLIC_MODE) {
+      sendJson(res, 200, {
+        ...shared,
+        publicMode: true,
+        sessionTtlHours: 24,
+        envFile: null,
+        privacy: '你的模型 API Key 仅保存在当前浏览器 sessionStorage，并随请求头发送到服务端，仅在处理请求与后台任务的内存中使用，不写入服务器 .env.local、data 或日志。任务、上传文件与结果保存在本次浏览器会话对应的服务端临时目录；闲置 24 小时或服务重启后清空。无需注册账号。模型服务商的留存政策不受本产品控制。',
+      });
+      return;
+    }
+    sendJson(res, 200, {
+      ...shared,
+      publicMode: false,
+      envFile: '.env.local',
       privacy: `文献文本仅在本地与本机调用的模型服务 API（当前：${info.label}）之间传输；不写入第三方存储，不建账号；可一键清除全部本地数据。模型服务商的留存政策不受本产品控制。`,
     });
     return;
@@ -1059,11 +1274,20 @@ const server = http.createServer(async (req, res) => {
     if (pathname.includes('\0') || pathname.includes('\\')) {
       throw new AppError(400, 'INVALID_PATH', '无效的请求路径。');
     }
+    const isHealthCheck = pathname === '/api/health';
+    const sid = PUBLIC_MODE && !isHealthCheck ? ensurePublicSession(req, res) : null;
+    const context = {
+      sessionId: sid,
+      ip: clientIp(req),
+      llm: PUBLIC_MODE ? parseLlmHeaders(req) : null,
+    };
     if (pathname.startsWith('/api/') || pathname === '/api') {
-      await handleApi(req, res, pathname);
+      if (PUBLIC_MODE) enforceRateLimits(context.ip, req.method || 'GET', pathname);
+      if (PUBLIC_MODE && sid) await ensureSessionDirs(sid);
+      await runWithContext(context, () => handleApi(req, res, pathname));
       return;
     }
-    await serveStatic(req, res, pathname);
+    await runWithContext(context, () => serveStatic(req, res, pathname));
   } catch (err) {
     if (res.headersSent) {
       res.destroy();
@@ -2509,11 +2733,19 @@ async function reportMarkdownHandler(req, res, taskId) {
 }
 
 async function startJob(task, kind, steps, total, etaSeconds, worker) {
+  const sessionId = currentSessionId();
+  if (PUBLIC_MODE) {
+    const activeForSession = [...runningJobs.values()].filter((token) => token.sessionId === sessionId).length;
+    if (activeForSession >= MAX_JOBS_PER_SESSION) {
+      throw new AppError(429, 'SESSION_JOB_LIMIT', `同一浏览器会话最多同时运行 ${MAX_JOBS_PER_SESSION} 个后台任务，请等待当前任务结束后再试。`);
+    }
+  }
   const token = {
     cancelled: false,
     deletedByClear: false,
     controller: new AbortController(),
     task,
+    sessionId,
   };
   const job = {
     id: newId('j'),
@@ -2544,6 +2776,8 @@ async function startJob(task, kind, steps, total, etaSeconds, worker) {
     runningJobs.delete(task.id);
     throw err;
   }
+  // Created inside the request's AsyncLocalStorage context so the worker keeps
+  // the same session-scoped storage paths and per-visitor model credentials.
   const run = (async () => {
     try {
       await worker(token, Date.now() + JOB_HARD_TIMEOUT_MS);
@@ -2588,7 +2822,7 @@ async function startJob(task, kind, steps, total, etaSeconds, worker) {
   return job;
 }
 
-async function listenOn(port) {
+async function listenOn(port, host) {
   await new Promise((resolve, reject) => {
     const onError = (err) => {
       server.off('listening', onListening);
@@ -2600,13 +2834,35 @@ async function listenOn(port) {
     };
     server.once('error', onError);
     server.once('listening', onListening);
-    server.listen(port, '127.0.0.1');
+    server.listen(port, host);
   });
+}
+
+function startPublicMaintenance() {
+  const sessionTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [sid, meta] of sessions) {
+      if (now - meta.lastSeenAt > SESSION_TTL_MS) sessions.delete(sid);
+    }
+    const activeSids = [...new Set([
+      ...sessions.keys(),
+      ...[...runningJobs.values()].map((token) => token.sessionId).filter(Boolean),
+    ])];
+    cleanupSessions(SESSION_TTL_MS, activeSids)
+      .then((removed) => {
+        if (removed.length) log('info', `expired sessions cleaned: ${removed.length}`);
+      })
+      .catch((err) => log('warn', `session cleanup failed: ${err?.message || err}`));
+  }, 10 * 60 * 1000);
+  sessionTimer.unref?.();
+  const rateTimer = setInterval(cleanupRateBuckets, 5 * 60 * 1000);
+  rateTimer.unref?.();
 }
 
 async function main() {
   await ensureDirs();
   const recovered = await markInterruptedJobs();
+  const host = PUBLIC_MODE ? (process.env.HOST || '0.0.0.0') : '127.0.0.1';
   const candidates = [];
   const envPort = Number(process.env.PORT);
   if (Number.isInteger(envPort) && envPort > 0 && envPort < 65536) candidates.push(envPort);
@@ -2614,7 +2870,7 @@ async function main() {
   let lastError = null;
   for (const port of candidates) {
     try {
-      await listenOn(port);
+      await listenOn(port, host);
       serverPort = port;
       break;
     } catch (err) {
@@ -2626,14 +2882,20 @@ async function main() {
   if (!serverPort) {
     throw new Error(`端口 3000–3010 均无法监听（${lastError?.code || 'unknown'}）。请关闭占用端口的程序后重试。`);
   }
-  log('info', `Research Gap Workbench ${PRODUCT_ID} listening on http://127.0.0.1:${serverPort}/`, {
+  log('info', `Research Gap Workbench ${PRODUCT_ID} listening on http://${host}:${serverPort}/`, {
+    publicMode: PUBLIC_MODE,
+    host,
+    port: serverPort,
     mode: llmMode(),
     model: getModel(),
     mock: isMockEnv(),
     keyConfigured: Boolean(getKey()),
     recoveredJobs: recovered,
   });
-  if (llmMode() === 'unconfigured') {
+  if (PUBLIC_MODE) {
+    startPublicMaintenance();
+    log('warn', '公共模式：访问者需在页面设置中填写自己的模型 API Key（仅保存在浏览器 sessionStorage）；服务器全局 LLM_API_KEY / DEEPSEEK_API_KEY / ANTHROPIC_AUTH_TOKEN 不会被使用。');
+  } else if (llmMode() === 'unconfigured') {
     log('warn', `No API key configured for model provider "${currentProviderLabel()}". Set LLM_API_KEY in .env.local or start with MVP_MOCK=1.`);
   }
 }

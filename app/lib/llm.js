@@ -1,6 +1,7 @@
 // Multi-provider LLM client (DeepSeek/OpenAI-compatible + Anthropic native) with JSON validation,
 // bounded retries and redacted errors. DeepSeek remains the default provider.
 import { AppError } from './store.js';
+import { currentLlmConfig, isPublicMode } from './context.js';
 
 const DEFAULT_MODEL = 'deepseek-v4-pro';
 const DEFAULT_FAST_MODEL = 'deepseek-flash';
@@ -95,7 +96,7 @@ function resolveModel(id, fast = false, override = '') {
   return String(value || '').trim().slice(0, 120);
 }
 
-function resolveProvider(id = normalizeProviderId(), baseUrlOverride = '') {
+function resolveProviderExplicit(id, baseUrlOverride = '') {
   const providerId = normalizeProviderId(id);
   const preset = PROVIDER_PRESETS[providerId];
   return {
@@ -108,6 +109,29 @@ function resolveProvider(id = normalizeProviderId(), baseUrlOverride = '') {
     // Anthropic native never uses response_format; jsonMode reports the effective behavior.
     jsonMode: preset.protocol === 'anthropic' ? false : envBool('LLM_JSON_MODE', true),
   };
+}
+
+function resolveProvider(id, baseUrlOverride = '') {
+  const ctx = currentLlmConfig();
+  if (ctx || isPublicMode()) {
+    const providerId = ctx?.provider ? normalizeProviderId(ctx.provider) : normalizeProviderId('deepseek');
+    const preset = PROVIDER_PRESETS[providerId];
+    const fallbackModel = String(preset.model || '').trim().slice(0, 120);
+    const model = String((ctx?.model || preset.model || '')).trim().slice(0, 120) || fallbackModel;
+    const fastModel = String((ctx?.fastModel || ctx?.model || preset.fastModel || '')).trim().slice(0, 120)
+      || model
+      || String(preset.fastModel || '').trim().slice(0, 120);
+    return {
+      id: providerId,
+      label: preset.label,
+      protocol: preset.protocol,
+      baseUrl: trimBaseUrl(ctx?.baseUrl || preset.baseUrl),
+      model,
+      fastModel,
+      jsonMode: preset.protocol === 'anthropic' ? false : (ctx ? Boolean(ctx.jsonMode) : true),
+    };
+  }
+  return resolveProviderExplicit(id, baseUrlOverride);
 }
 
 function anthropicVersion() {
@@ -133,6 +157,9 @@ export function isMockEnv() {
 }
 
 export function getKey() {
+  const contextKey = String(currentLlmConfig()?.apiKey || '').trim();
+  if (contextKey) return contextKey;
+  if (isPublicMode()) return '';
   return [
     process.env.LLM_API_KEY,
     process.env.DEEPSEEK_API_KEY,
@@ -143,14 +170,15 @@ export function getKey() {
 }
 
 export function getModel() {
-  return resolveModel(normalizeProviderId(), false);
+  return resolveProvider().model;
 }
 
 export function getFastModel() {
-  return resolveModel(normalizeProviderId(), true);
+  return resolveProvider().fastModel;
 }
 
 export function keySource() {
+  if (String(currentLlmConfig()?.apiKey || '').trim()) return 'session';
   if (!getKey()) return null;
   return process.env.GAPFINDER_KEY_SOURCE === 'file' ? 'file' : 'env';
 }
@@ -178,6 +206,17 @@ function priceFromEnv(primary, legacy) {
 }
 
 export function pricing() {
+  if (isPublicMode()) {
+    const ctx = currentLlmConfig();
+    const inputPerMillion = parsePrice(ctx?.priceIn) ?? 0;
+    const outputPerMillion = parsePrice(ctx?.priceOut) ?? 0;
+    return {
+      currency: 'CNY',
+      inputPerMillion,
+      outputPerMillion,
+      configured: parsePrice(ctx?.priceIn) != null && parsePrice(ctx?.priceOut) != null,
+    };
+  }
   const preset = PRICE_PRESETS[normalizeProviderId()] || null;
   const envInput = priceFromEnv('LLM_PRICE_IN_PER_M', 'DEEPSEEK_PRICE_IN_PER_M');
   const envOutput = priceFromEnv('LLM_PRICE_OUT_PER_M', 'DEEPSEEK_PRICE_OUT_PER_M');
@@ -228,6 +267,7 @@ export function redact(text, extraSecrets = []) {
   let s = String(text == null ? '' : text);
   const extras = Array.isArray(extraSecrets) ? extraSecrets : [extraSecrets];
   const secrets = [
+    currentLlmConfig()?.apiKey,
     process.env.LLM_API_KEY,
     process.env.DEEPSEEK_API_KEY,
     process.env.ANTHROPIC_AUTH_TOKEN,
@@ -659,7 +699,7 @@ export async function callJson({
 /** Minimal key connectivity check; never returns or logs the key. */
 export async function verifyKey(input) {
   const options = input && typeof input === 'object' && !Array.isArray(input) ? input : { apiKey: input };
-  const provider = resolveProvider(
+  const provider = resolveProviderExplicit(
     options.provider || process.env.LLM_PROVIDER,
     Object.prototype.hasOwnProperty.call(options, 'baseUrl') ? options.baseUrl : '',
   );

@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: research-gap-workbench
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: node app/server.js
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PUBLIC_MODE
+        value: "1"
+      - key: NODE_VERSION
+        value: "24"
+      - key: COOKIE_SECURE
+        value: "1"
+      - key: DATA_DIR
+        value: /tmp/rgw-data

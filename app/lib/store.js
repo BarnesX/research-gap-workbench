@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { currentSessionId, runWithContext, isPublicMode } from './context.js';
 
 const LIB_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(LIB_DIR, '..', '..');
@@ -10,10 +11,27 @@ export const PUBLIC_DIR = path.join(ROOT_DIR, 'app', 'public');
 export const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
   : path.join(ROOT_DIR, 'data');
-export const TASKS_DIR = path.join(DATA_DIR, 'tasks');
-export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+export const SESSIONS_DIR = path.join(DATA_DIR, 'sessions');
 
+const SESSION_ID_RE = /^[a-f0-9]{48}$/;
 const ID_RE = /^[a-z]{1,3}_[a-f0-9]{24}$/;
+
+function currentSessionDir() {
+  if (!isPublicMode()) return null;
+  const sid = String(currentSessionId() || '');
+  if (!SESSION_ID_RE.test(sid)) return null;
+  return path.join(SESSIONS_DIR, sid);
+}
+
+export function tasksDir() {
+  const sessionDir = currentSessionDir();
+  return sessionDir ? path.join(sessionDir, 'tasks') : path.join(DATA_DIR, 'tasks');
+}
+
+export function uploadsDir() {
+  const sessionDir = currentSessionDir();
+  return sessionDir ? path.join(sessionDir, 'uploads') : path.join(DATA_DIR, 'uploads');
+}
 
 export class AppError extends Error {
   constructor(status, code, message, details = null) {
@@ -76,8 +94,8 @@ export function sha256(buffer) {
 
 export async function ensureDirs() {
   await fs.mkdir(DATA_DIR, { recursive: true });
-  await fs.mkdir(TASKS_DIR, { recursive: true });
-  await fs.mkdir(UPLOADS_DIR, { recursive: true });
+  await fs.mkdir(tasksDir(), { recursive: true });
+  await fs.mkdir(uploadsDir(), { recursive: true });
 }
 
 const locks = new Map();
@@ -90,6 +108,15 @@ function isStorageFailure(err) {
 
 function memoryCopy(task) {
   return JSON.parse(JSON.stringify(task));
+}
+
+function memoryKey(taskId) {
+  if (!isPublicMode()) return taskId;
+  return `${currentSessionId() || 'local'}:${taskId}`;
+}
+
+function currentMemoryPrefix() {
+  return `${currentSessionId() || 'local'}:`;
 }
 
 export function withTaskLock(taskId, fn) {
@@ -111,7 +138,7 @@ export function withTaskLock(taskId, fn) {
 
 function taskPath(taskId) {
   assertId(taskId, ['t']);
-  return safeChild(TASKS_DIR, `${taskId}.json`);
+  return safeChild(tasksDir(), `${taskId}.json`);
 }
 
 export function createTaskObject({ field = '', goal = '开题', mode = 'fast', mockScenario = 'normal' } = {}) {
@@ -183,7 +210,7 @@ export async function saveTask(task) {
       await fs.rm(target, { force: true });
       await fs.rename(tmp, target);
     }
-    memoryTasks.delete(task.id);
+    memoryTasks.delete(memoryKey(task.id));
     return task;
   } catch (err) {
     await fs.rm(tmp, { force: true }).catch(() => {});
@@ -191,7 +218,7 @@ export async function saveTask(task) {
     if (isStorageFailure(failure) && failure.code !== 'JOB_CANCELLED') {
       task.storageDegraded = true;
       task.storageError = { code: failure.code, message: failure.message, at: nowIso() };
-      memoryTasks.set(task.id, memoryCopy(task));
+      memoryTasks.set(memoryKey(task.id), memoryCopy(task));
       return task;
     }
     throw failure;
@@ -199,7 +226,8 @@ export async function saveTask(task) {
 }
 
 export async function loadTask(taskId) {
-  if (memoryTasks.has(taskId)) return memoryCopy(memoryTasks.get(taskId));
+  const memKey = memoryKey(taskId);
+  if (memoryTasks.has(memKey)) return memoryCopy(memoryTasks.get(memKey));
   const target = taskPath(taskId);
   let raw;
   try {
@@ -217,26 +245,33 @@ export async function loadTask(taskId) {
 
 export async function deleteTask(taskId) {
   assertId(taskId, ['t']);
-  memoryTasks.delete(taskId);
+  memoryTasks.delete(memoryKey(taskId));
   await fs.rm(taskPath(taskId), { force: true });
-  await fs.rm(safeChild(UPLOADS_DIR, taskId), { recursive: true, force: true });
+  await fs.rm(safeChild(uploadsDir(), taskId), { recursive: true, force: true });
 }
 
 export async function listTaskIds() {
   let entries = [];
   try {
-    entries = await fs.readdir(TASKS_DIR);
+    entries = await fs.readdir(tasksDir());
   } catch {
     entries = [];
   }
   const ids = new Set(entries.filter((n) => n.endsWith('.json') && !n.includes('.tmp-')).map((n) => n.slice(0, -5)));
-  for (const id of memoryTasks.keys()) ids.add(id);
+  if (isPublicMode()) {
+    const prefix = currentMemoryPrefix();
+    for (const key of memoryTasks.keys()) {
+      if (key.startsWith(prefix)) ids.add(key.slice(prefix.length));
+    }
+  } else {
+    for (const id of memoryTasks.keys()) ids.add(id);
+  }
   return [...ids];
 }
 
 async function paperDir(taskId) {
   assertId(taskId, ['t']);
-  const dir = safeChild(UPLOADS_DIR, taskId);
+  const dir = safeChild(uploadsDir(), taskId);
   await fs.mkdir(dir, { recursive: true });
   return dir;
 }
@@ -254,7 +289,7 @@ export async function savePaperText(taskId, paperId, model) {
 
 export async function loadPaperText(taskId, paperId) {
   assertId(paperId, ['p']);
-  const dir = safeChild(UPLOADS_DIR, taskId);
+  const dir = safeChild(uploadsDir(), taskId);
   const target = safeChild(dir, `${paperId}.text.json`);
   try {
     return JSON.parse(await fs.readFile(target, 'utf8'));
@@ -278,7 +313,7 @@ export async function savePdf(taskId, paperId, buffer) {
 
 export async function readPdf(taskId, paperId) {
   assertId(paperId, ['p']);
-  const dir = safeChild(UPLOADS_DIR, taskId);
+  const dir = safeChild(uploadsDir(), taskId);
   const target = safeChild(dir, `${paperId}.pdf`);
   try {
     return await fs.readFile(target);
@@ -291,33 +326,42 @@ export async function readPdf(taskId, paperId) {
 export async function deletePaperFiles(taskId, paperId) {
   assertId(taskId, ['t']);
   assertId(paperId, ['p']);
-  const dir = safeChild(UPLOADS_DIR, taskId);
+  const dir = safeChild(uploadsDir(), taskId);
   for (const ext of ['.pdf', '.text.json']) {
     await fs.rm(safeChild(dir, `${paperId}${ext}`), { force: true });
   }
 }
 
 export async function clearAll() {
+  const tasks = tasksDir();
+  const uploads = uploadsDir();
   const ids = await listTaskIds();
-  memoryTasks.clear();
+  if (isPublicMode()) {
+    const prefix = currentMemoryPrefix();
+    for (const key of [...memoryTasks.keys()]) {
+      if (key.startsWith(prefix)) memoryTasks.delete(key);
+    }
+  } else {
+    memoryTasks.clear();
+  }
   let deleted = 0;
   for (const id of ids) {
     try {
-      await fs.rm(safeChild(TASKS_DIR, `${id}.json`), { force: true });
+      await fs.rm(safeChild(tasks, `${id}.json`), { force: true });
       deleted += 1;
     } catch { /* continue clearing other tasks */ }
   }
   try {
-    for (const name of await fs.readdir(TASKS_DIR)) {
-      await fs.rm(safeChild(TASKS_DIR, name), { recursive: true, force: true }).catch(() => {});
+    for (const name of await fs.readdir(tasks)) {
+      await fs.rm(safeChild(tasks, name), { recursive: true, force: true }).catch(() => {});
     }
   } catch { /* tasks dir may not exist */ }
-  await fs.rm(UPLOADS_DIR, { recursive: true, force: true }).catch(() => {});
+  await fs.rm(uploads, { recursive: true, force: true }).catch(() => {});
   await ensureDirs();
   return { deletedTasks: deleted };
 }
 
-export async function markInterruptedJobs() {
+async function recoverInterruptedJobs() {
   let recovered = 0;
   for (const id of await listTaskIds()) {
     let task;
@@ -348,6 +392,54 @@ export async function markInterruptedJobs() {
     }
   }
   return recovered;
+}
+
+export async function markInterruptedJobs() {
+  if (!isPublicMode()) return recoverInterruptedJobs();
+  let recovered = 0;
+  for (const sid of await listSessionIds()) {
+    recovered += await runWithContext({ sessionId: sid, llm: null, ip: '' }, () => recoverInterruptedJobs());
+  }
+  return recovered;
+}
+
+export async function ensureSessionDirs(sid) {
+  const value = String(sid || '');
+  if (!SESSION_ID_RE.test(value)) {
+    throw new AppError(400, 'INVALID_SESSION', '无效的会话标识。');
+  }
+  const base = path.join(SESSIONS_DIR, value);
+  await fs.mkdir(path.join(base, 'tasks'), { recursive: true });
+  await fs.mkdir(path.join(base, 'uploads'), { recursive: true });
+  return base;
+}
+
+export async function listSessionIds() {
+  let entries = [];
+  try {
+    entries = await fs.readdir(SESSIONS_DIR, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((entry) => entry.isDirectory() && SESSION_ID_RE.test(entry.name))
+    .map((entry) => entry.name);
+}
+
+export async function cleanupSessions(maxAgeMs, activeSids = []) {
+  const active = new Set((Array.isArray(activeSids) ? activeSids : []).filter(Boolean));
+  const removed = [];
+  for (const sid of await listSessionIds()) {
+    if (active.has(sid)) continue;
+    const dir = path.join(SESSIONS_DIR, sid);
+    try {
+      const stat = await fs.stat(dir);
+      if (Date.now() - stat.mtimeMs <= maxAgeMs) continue;
+      await fs.rm(dir, { recursive: true, force: true });
+      removed.push(sid);
+    } catch { /* session may already be gone */ }
+  }
+  return removed;
 }
 
 export function audit(task, action, target = '') {
