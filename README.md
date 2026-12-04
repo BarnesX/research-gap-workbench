@@ -64,7 +64,24 @@ powershell -ExecutionPolicy Bypass -File .\start.ps1 -Mock
 MOCK=1 ./start.sh
 ```
 
-## 在线公共试用 / Render 一键部署
+## 在线公共试用：Northflank 免费部署（无需信用卡）
+
+仓库根目录的 `Dockerfile` 可直接构建本应用。Northflank 官方 Free Sandbox 方案支持常驻 Node/Docker 服务，**无需绑定信用卡**（以 Northflank 当前政策为准）。
+
+1. 用 GitHub 登录 <https://northflank.com/>，创建免费 Sandbox 项目。
+2. 新建 Service → 从 GitHub 选择 `BarnesX/research-gap-workbench` 仓库和 `main` 分支。
+3. 构建方式选 Dockerfile；容器端口填 `8080`；健康检查路径填 `/api/health`；访问类型选 Public。
+4. 环境变量：
+   ```text
+   PUBLIC_MODE=1
+   COOKIE_SECURE=1
+   PUBLIC_ALLOW_PRIVATE_LLM=0
+   DATA_DIR=/tmp/rgw-data
+   ```
+5. 部署完成后使用 Northflank 分配的公网域名访问；每位访问者在页面设置中填写自己的模型 API Key。
+6. 免费实例的磁盘是临时的；休眠/重启会清空会话数据，请及时导出报告。
+
+## Render 一键部署（需要绑卡）
 
 仓库根目录的 `render.yaml` 是 Render Blueprint：部署为免费 Node 服务，匿名访问者各自在页面设置中填写自己的模型 API Key，真实调用所选模型服务。
 
