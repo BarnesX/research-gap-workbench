@@ -82,6 +82,9 @@ function trimBaseUrl(value) {
   return String(value || '').trim().replace(/\/+$/, '');
 }
 
+const endpointCheckCache = new Map();
+const ENDPOINT_CHECK_TTL_MS = 5 * 60 * 1000;
+
 function privateEndpointOverride() {
   return /^(1|true|yes)$/i.test(String(process.env.PUBLIC_ALLOW_PRIVATE_LLM || '').trim());
 }
@@ -126,6 +129,9 @@ export async function assertEndpointAllowed(baseUrl) {
   if (url.protocol !== 'https:') {
     throw new AppError(400, 'BASE_URL_NOT_PUBLIC', '公共模式仅允许 https 模型端点；请使用服务商的 https 地址。');
   }
+  const cacheKey = url.href;
+  const cachedAt = endpointCheckCache.get(cacheKey);
+  if (cachedAt && Date.now() - cachedAt < ENDPOINT_CHECK_TTL_MS) return;
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     throw new AppError(400, 'BASE_URL_NOT_PUBLIC', '公共模式不允许使用本机或内网模型端点。');
@@ -147,6 +153,7 @@ export async function assertEndpointAllowed(baseUrl) {
   if (!addresses.length || addresses.some(isPrivateAddress)) {
     throw new AppError(400, 'BASE_URL_NOT_PUBLIC', '公共模式不允许使用本机、内网或链路本地模型端点。');
   }
+  endpointCheckCache.set(cacheKey, Date.now());
 }
 
 function resolveBaseUrl(id, override = '') {
