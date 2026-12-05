@@ -1,16 +1,15 @@
 {
   "name": "research-gap-workbench",
-  "version": "1.2.0",
+  "version": "2.0.1",
   "private": true,
-  "description": "Local research-gap and topic workbench with evidence validation; OpenAI-compatible and Anthropic providers",
+  "description": "纯静态版 research-gap and topic workbench with evidence validation; runs entirely in-browser on any static hosting (no server, no build)",
   "type": "module",
   "license": "MIT",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "start": "node app/server.js",
-    "test": "node app/smoke.mjs"
+    "preview": "python -m http.server 8000 --directory app/public"
   },
   "dependencies": {
     "pdfjs-dist": "^4.10.38"
