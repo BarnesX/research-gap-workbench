@@ -5,7 +5,7 @@
 面向研究生、导师和早期研究者。**工具只辅助选题，不代写论文；所有缺口结论都应回到原文证据核对。**
 
 - GitHub：https://github.com/BarnesX/research-gap-workbench
-- 在线使用（GitHub Pages）：https://barnesx.github.io/research-gap-workbench/ —— 本仓库根目录即静态站部署形态，Pages 直接发布，填入自己的 API Key 即可使用全部功能。
+- 在线使用（GitHub Pages）：https://barnesx.github.io/research-gap-workbench/ —— 本仓库根目录即静态站部署形态，Pages 直接发布，打开即用（默认 MiMo 预设 + 内置演示 Key，可自行更换）。
 
 ## 功能
 
@@ -51,7 +51,7 @@ npx http-server -p 8000
 
 ## 模型与 API Key
 
-右上角「设置」→「模型与 API Key」：选择 provider、填写 Base URL/模型与 API Key，「保存并测试」通过后即可真实分析。也可以 `?mock=1` 打开 Mock 演示模式：确定性示例数据、零 API 成本、不调用外部模型。
+打开页面默认以 MiMo 预设 + 内置演示 Key 零配置启用真实分析。右上角「设置」→「模型与 API Key」：切换 provider、填写 Base URL/模型与 API Key，「保存并测试」通过后即可真实分析。也可以 `?mock=1` 打开 Mock 演示模式：确定性示例数据、零 API 成本、不调用外部模型。
 
 ### 实测 provider 支持矩阵（浏览器直连）
 
@@ -59,16 +59,18 @@ npx http-server -p 8000
 
 | Provider | 端点 | 浏览器直连 | 说明 |
 | --- | --- | --- | --- |
+| `mimo`（默认预设） | `https://token-plan-cn.xiaomimimo.com/v1` | 可直连 | 实测 CORS 放行 `*`（ACAO:*，放行 `authorization,content-type`），OpenAI 兼容协议 |
 | `deepseek` | `https://api.deepseek.com` | 可直连 | 实测 CORS 预检返回 200，反射请求源，放行 `authorization,content-type` |
 | `anthropic` | `https://api.anthropic.com` | 不可直连 | 实测大陆网络请求被 Cloudflare 403 拒绝 |
 | `openai` | `https://api.openai.com` | 不可直连 | 实测大陆网络连接超时 |
 | `custom` | 任意 OpenAI 兼容端点 | 视服务端 CORS 而定 | 仅支持允许浏览器跨域的端点 |
 
-推荐默认使用 DeepSeek。模型必须能稳定输出 JSON。
+默认使用 MiMo 预设（主模型 `mimo-v2.6-pro`、轻量抽取 `mimo-v2.6-flash`），其它 provider 可随时切换。模型必须能稳定输出 JSON。
 
 ### Key 填写与安全说明
 
 - Key 只保存在当前浏览器 `sessionStorage`，关闭标签页即清除；每次请求由浏览器直连模型服务发送，**不落盘**、不写入任务数据、导出件或报告。
+- **MiMo 默认预设内置演示 Key**，打开页面零配置即可用。⚠️ 该 Key 随源码公开在仓库中，任何获取代码的人都能取用；公共额度有限、可能随时耗尽或被限流，**建议使用者在「设置」中换成自己的 Key**。
 - 页面带 CSP（Content-Security-Policy）并做输出转义，降低脚本注入风险。
 - 纯静态形态下 Key 必然暴露在浏览器脚本可读面，这是固有取舍：**请在你自己的设备上填写与使用，用完关闭标签页**；不要在共用或他人设备上填写长期有效的 Key。使用者须接受浏览器持 Key 这一前提。
 - 真实模式会把文献文本发送给所选模型服务商；不要导入敏感或未授权材料。

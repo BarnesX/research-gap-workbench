@@ -916,8 +916,8 @@ async function configureKeyHandler(body = {}) {
   const requestedProvider = body.provider == null || body.provider === ''
     ? current.id
     : String(body.provider).trim().toLowerCase();
-  if (!['deepseek', 'openai', 'anthropic', 'custom'].includes(requestedProvider)) {
-    throw new AppError(400, 'INVALID_PROVIDER', 'provider 仅支持 deepseek / openai / anthropic / custom。');
+  if (!['mimo', 'deepseek', 'openai', 'anthropic', 'custom'].includes(requestedProvider)) {
+    throw new AppError(400, 'INVALID_PROVIDER', 'provider 仅支持 mimo / deepseek / openai / anthropic / custom。');
   }
   const preset = presets.find((p) => p.id === requestedProvider);
   const baseUrl = resolveConfiguredBaseUrl(body.baseUrl, preset, requestedProvider);
@@ -2869,6 +2869,21 @@ function render() {
 }
 
 async function boot() {
+  // 零配置初始化：无既有会话配置时，以 MiMo 默认预设 + 内置演示 Key 初始化
+  // （走 setSessionLlm 既有组装路径，仅写 sessionStorage，不落 localStorage）。
+  if (!getSessionLlm()) {
+    const mimo = getProviderPresets().find((p) => p.id === 'mimo');
+    if (mimo?.defaultKey) {
+      setSessionLlm({
+        provider: mimo.id,
+        baseUrl: mimo.baseUrl,
+        model: mimo.model,
+        fastModel: mimo.fastModel,
+        jsonMode: true,
+        apiKey: mimo.defaultKey,
+      });
+    }
+  }
   try {
     localStorage.setItem('gapfinder.probe', '1');
     localStorage.removeItem('gapfinder.probe');
@@ -4974,6 +4989,7 @@ actions.retryReport = async () => {
 };
 
 const FALLBACK_PROVIDER_PRESETS = [
+  { id: 'mimo', label: 'MiMo（小米）', baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1', model: 'mimo-v2.6-pro', fastModel: 'mimo-v2.6-flash' },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-pro', fastModel: 'deepseek-flash' },
   { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', fastModel: 'gpt-4o-mini' },
   { id: 'anthropic', label: 'Anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5', fastModel: 'claude-haiku-4-5' },
