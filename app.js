@@ -2869,21 +2869,6 @@ function render() {
 }
 
 async function boot() {
-  // 零配置初始化：无既有会话配置时，以 MiMo 默认预设 + 内置演示 Key 初始化
-  // （走 setSessionLlm 既有组装路径，仅写 sessionStorage，不落 localStorage）。
-  if (!getSessionLlm()) {
-    const mimo = getProviderPresets().find((p) => p.id === 'mimo');
-    if (mimo?.defaultKey) {
-      setSessionLlm({
-        provider: mimo.id,
-        baseUrl: mimo.baseUrl,
-        model: mimo.model,
-        fastModel: mimo.fastModel,
-        jsonMode: true,
-        apiKey: mimo.defaultKey,
-      });
-    }
-  }
   try {
     localStorage.setItem('gapfinder.probe', '1');
     localStorage.removeItem('gapfinder.probe');
